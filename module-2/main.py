@@ -68,6 +68,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"  embeddings unavailable, continuing without them: {embedder.reason}")
 
+    if not adjudicator.providers and not args.offline:
+        # Not fatal: cached responses cover every prompt in the shipped input set, so
+        # the run still reproduces output.csv. Only an uncached prompt needs a key.
+        print("  no API key set (copy .env.example to .env, or export NVIDIA_API_KEY);")
+        print("    cached responses will be replayed, uncached prompts resolve to blank")
+
     inputs = read_inputs(TEST)
     print(f"resolving {len(inputs)} rows ...", flush=True)
     pipeline = Pipeline(taxonomy, retriever=embedder, adjudicator=adjudicator)

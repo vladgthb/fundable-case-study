@@ -552,16 +552,36 @@ def test_adjudicator_abstention_blanks_the_row(tax: Taxonomy) -> None:
     assert pipeline.stats.llm_blank == 1
 
 
-def test_unavailable_adjudicator_is_never_called(tax: Taxonomy) -> None:
-    """``available=False`` short-circuits before ``choose``: no key, no call."""
+def test_unavailable_adjudicator_is_still_consulted_so_the_cache_can_answer(
+    tax: Taxonomy,
+) -> None:
+    """An unavailable adjudicator is still asked, because its cache needs no provider.
+
+    Short-circuiting on ``available`` would discard cached answers whenever no key is
+    configured — the exact situation the cache exists for. The adjudicator itself
+    decides: it serves a cache hit, and returns None on a miss it cannot service.
+    """
+    adjudicator = FakeAdjudicator(answer=None, available=False)
+    pipeline = Pipeline(tax, retriever=FakeRetriever([PARIS_FR]), adjudicator=adjudicator)
+
+    result = pipeline.resolve(NO_LEXICAL_MATCH)
+
+    assert adjudicator.calls, "the cache lookup lives behind choose(); it must be reached"
+    assert result.node_id is None
+    assert result.rule == "llm_none"
+
+
+def test_an_unavailable_adjudicator_can_still_serve_a_cached_answer(
+    tax: Taxonomy,
+) -> None:
+    """The keyless path must still return answers already held in cache."""
     adjudicator = FakeAdjudicator(answer=PARIS_FR, available=False)
     pipeline = Pipeline(tax, retriever=FakeRetriever([PARIS_FR]), adjudicator=adjudicator)
 
     result = pipeline.resolve(NO_LEXICAL_MATCH)
 
-    assert adjudicator.calls == []
-    assert result.node_id is None
-    assert result.rule == "llm_none"
+    assert result.node_id == PARIS_FR
+    assert result.rule == "llm_choice"
 
 
 # =========================================================================== #

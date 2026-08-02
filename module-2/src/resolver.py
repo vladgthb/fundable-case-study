@@ -117,8 +117,9 @@ class Pipeline:
         if not (self.adjudicator and node_ids):
             return None
         try:
-            if not self.adjudicator.available:
-                return None
+            # Deliberately not gated on ``available``: a cached answer is servable with
+            # no provider configured at all, and short-circuiting here would discard
+            # answers we already hold whenever a key is absent.
             pairs = [(i, self.taxonomy.get(i).chain_str) for i in node_ids]
             chosen = self.adjudicator.choose(raw, pairs)
         except Exception:

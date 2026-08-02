@@ -42,11 +42,34 @@ PROMPT_VERSION = "v1"
 # the entire cache — the one failure the cache exists to prevent.
 CACHE_MODEL_ID = "meta/llama-3.3-70b-instruct"
 
-# Throwaway keys, inlined so the entry point runs without external configuration.
-# Rotate these; they are not secrets.
-NVIDIA_API_KEY = "REMOVED"
-OPENROUTER_API_KEY = ""
-GOOGLE_API_KEY = ""
+#: Credentials are read from the environment, optionally seeded from a local ``.env``.
+#: Nothing is inlined here: a key in source is a key in every clone and every fork of
+#: the history, and revoking it is the only remedy once it is there.
+ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
+
+
+def load_env_file(path: Path | str = ENV_FILE) -> dict[str, str]:
+    """Read ``KEY=value`` lines into os.environ without overwriting what is already set.
+
+    A deliberately minimal parser rather than a dependency: it handles comments, blank
+    lines, ``export`` prefixes and surrounding quotes, which is the whole surface a
+    credentials file needs. Absent or unreadable files are not an error.
+    """
+    loaded: dict[str, str] = {}
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return loaded
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.removeprefix("export ").partition("=")
+        key, value = key.strip(), value.strip().strip("\"'")
+        if key and value:
+            loaded[key] = value
+            os.environ.setdefault(key, value)
+    return loaded
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,26 +86,32 @@ class Provider:
         return bool(self.api_key)
 
 
-def default_providers() -> list[Provider]:
-    """Failover chain, ordered by free-tier rate limit, most generous first."""
+def default_providers(env_file: Path | str | None = ENV_FILE) -> list[Provider]:
+    """Failover chain, ordered by free-tier rate limit, most generous first.
+
+    Providers with no credential are still returned; :attr:`Provider.usable` filters
+    them, so a missing key disables that provider rather than failing the run.
+    """
+    if env_file is not None:
+        load_env_file(env_file)
     return [
         Provider(
             name="nvidia",
             url="https://integrate.api.nvidia.com/v1/chat/completions",
             model="meta/llama-3.3-70b-instruct",
-            api_key=os.environ.get("NVIDIA_API_KEY", NVIDIA_API_KEY),
+            api_key=os.environ.get("NVIDIA_API_KEY", ""),
         ),
         Provider(
             name="openrouter",
             url="https://openrouter.ai/api/v1/chat/completions",
             model="meta-llama/llama-3.3-70b-instruct:free",
-            api_key=os.environ.get("OPENROUTER_API_KEY", OPENROUTER_API_KEY),
+            api_key=os.environ.get("OPENROUTER_API_KEY", ""),
         ),
         Provider(
             name="google",
             url="https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
             model="gemini-2.0-flash",
-            api_key=os.environ.get("GOOGLE_API_KEY", GOOGLE_API_KEY),
+            api_key=os.environ.get("GOOGLE_API_KEY", ""),
         ),
     ]
 

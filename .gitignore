@@ -5,3 +5,7 @@
 # it so a clone never sees a manifest describing a file that is absent.
 module-2/cache/places_doc_emb.npy
 module-2/cache/emb_meta.json
+
+# Local credentials. Never commit; see module-2/.env.example for the format.
+.env
+module-2/.env
