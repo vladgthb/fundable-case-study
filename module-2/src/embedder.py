@@ -188,7 +188,7 @@ class Embedder:
 
     @property
     def reason(self) -> str:
-        """Why the layer is unavailable, for logs and SUBMISSION.md. Never raises."""
+        """Why the layer is unavailable, for logging. Never raises."""
         return self._reason
 
     # --------------------------------------------------------- retrieval

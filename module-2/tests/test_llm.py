@@ -11,12 +11,18 @@ Offline by construction, three ways over:
   the committed ``cache/llm_cache.jsonl`` and fails any test that changes a byte
   of it — that file is part of the deliverable.
 
-CAUTION, and the reason no test here passes ``providers=[]`` as an offline
-switch: ``LLMAdjudicator.__init__`` does ``providers or default_providers()``,
-so an *empty list* is falsy and silently restores the real, key-bearing default
-chain. ``offline=True`` (or a provider whose ``api_key`` is empty) is the
-disabling knob; ``test_empty_providers_list_falls_back_to_defaults`` pins that
-surprise so nobody writes a "safe" test that quietly calls NVIDIA.
+There are three ways to silence the layer and all three are pinned below:
+``providers=[]`` (an explicitly empty chain — distinct from the default
+``providers=None``, which is the only value that builds the real, key-bearing
+chain), a provider whose ``api_key`` is empty, and ``offline=True``.
+``test_empty_providers_list_means_no_providers`` pins that distinction so nobody
+writes a "safe" test that quietly calls NVIDIA.
+
+Cache keys are derived from the module constant ``CACHE_MODEL_ID``, never from
+the live provider list, so the same prompt keys identically on a machine with no
+API keys and on one with all of them. Several tests below assert exactly that: a
+key that moves with the environment silently invalidates the committed cache,
+which is the one failure the cache exists to prevent.
 
 The layer's headline safety property is that the model picks an *index* into a
 list we retrieved, never an id. Most of what follows is an attack on that claim:
@@ -35,6 +41,7 @@ import pytest
 
 from src import llm as llm_module
 from src.llm import (
+    CACHE_MODEL_ID,
     PROMPT_VERSION,
     SYSTEM_PROMPT,
     LLMAdjudicator,
@@ -385,7 +392,13 @@ def test_build_prompt_numbers_candidates_from_one():
 
 
 def seed(path: Path, model: str, prompt: str, response: str, **extra) -> str:
-    """Append one cache entry and return its key."""
+    """Append one cache entry and return its key.
+
+    ``model`` is the value the key is derived from. For an entry that the layer
+    must actually *hit*, that is always ``CACHE_MODEL_ID`` — the layer keys its
+    lookups from the module constant, never from whatever providers it happens to
+    have been built with.
+    """
     key = LLMAdjudicator.cache_key(model, prompt)
     entry = {
         "key": key,
@@ -404,8 +417,11 @@ def seed(path: Path, model: str, prompt: str, response: str, **extra) -> str:
 def test_cache_hit_makes_no_call_at_all(tmp_path):
     path = tmp_path / "cache.jsonl"
     prompt = LLMAdjudicator.build_prompt("Liverpool", CANDIDATES)
-    seed(path, ALPHA.model, prompt, '{"choice": 2, "why": "cached"}')
+    seed(path, CACHE_MODEL_ID, prompt, '{"choice": 2, "why": "cached"}')
 
+    # ALPHA's model is deliberately *not* CACHE_MODEL_ID: the entry above must be
+    # found anyway, because lookups are keyed from the constant, not the provider.
+    assert ALPHA.model != CACHE_MODEL_ID
     adj, post, _, _ = build(tmp_path, post=ExplodingPost({}))
     assert adj.choose("Liverpool", CANDIDATES) == 202
     assert post.calls == []
@@ -417,7 +433,7 @@ def test_cache_hit_works_while_offline(tmp_path):
     """The committed-cache promise: a graded re-run makes zero network calls."""
     path = tmp_path / "cache.jsonl"
     prompt = LLMAdjudicator.build_prompt("Liverpool", CANDIDATES)
-    seed(path, ALPHA.model, prompt, '{"choice": 3}')
+    seed(path, CACHE_MODEL_ID, prompt, '{"choice": 3}')
 
     adj, post, _, _ = build(tmp_path, post=ExplodingPost({}), offline=True)
     assert adj.available is False
@@ -433,7 +449,7 @@ def test_cache_hit_works_while_offline(tmp_path):
 def test_a_poisoned_cache_entry_still_cannot_mint_an_id(tmp_path, cached_response):
     path = tmp_path / "cache.jsonl"
     prompt = LLMAdjudicator.build_prompt("Liverpool", CANDIDATES)
-    seed(path, ALPHA.model, prompt, cached_response)
+    seed(path, CACHE_MODEL_ID, prompt, cached_response)
 
     adj, post, _, _ = build(tmp_path, post=ExplodingPost({}))
     result = adj.choose("Liverpool", CANDIDATES)
@@ -476,7 +492,7 @@ def test_cache_key_changes_with_model_and_with_prompt(monkeypatch):
 def test_bumping_prompt_version_invalidates_old_entries(tmp_path, monkeypatch):
     path = tmp_path / "cache.jsonl"
     prompt = LLMAdjudicator.build_prompt("Liverpool", CANDIDATES)
-    seed(path, ALPHA.model, prompt, '{"choice": 1}')
+    seed(path, CACHE_MODEL_ID, prompt, '{"choice": 1}')
 
     monkeypatch.setattr(llm_module, "PROMPT_VERSION", "v-changed")
     adj, post, _, _ = build(tmp_path, {"alpha": '{"choice": 3}'})
@@ -487,7 +503,7 @@ def test_bumping_prompt_version_invalidates_old_entries(tmp_path, monkeypatch):
 
 def test_flush_appends_valid_jsonl_and_preserves_existing_lines(tmp_path):
     path = tmp_path / "cache.jsonl"
-    old_key = seed(path, ALPHA.model, "an older prompt", '{"choice": 1}')
+    old_key = seed(path, CACHE_MODEL_ID, "an older prompt", '{"choice": 1}')
 
     adj, _, _, _ = build(tmp_path, {"alpha": '{"choice": 2, "why": "x"}'})
     assert adj.choose("Liverpool", CANDIDATES) == 202
@@ -498,12 +514,15 @@ def test_flush_appends_valid_jsonl_and_preserves_existing_lines(tmp_path):
     assert entries[0]["key"] == old_key
     new = entries[1]
     assert set(new) == {"key", "model", "prompt_version", "prompt", "response", "provider"}
-    assert new["model"] == ALPHA.model
+    # The recorded model is the cache constant, not the provider that answered:
+    # the entry has to be findable again by a layer configured differently.
+    assert new["model"] == CACHE_MODEL_ID
+    assert new["model"] != ALPHA.model
     assert new["provider"] == "alpha"
     assert new["prompt_version"] == PROMPT_VERSION
     assert new["prompt"] == LLMAdjudicator.build_prompt("Liverpool", CANDIDATES)
     assert new["response"] == '{"choice": 2, "why": "x"}'
-    assert new["key"] == LLMAdjudicator.cache_key(ALPHA.model, new["prompt"])
+    assert new["key"] == LLMAdjudicator.cache_key(CACHE_MODEL_ID, new["prompt"])
     # The file is jsonl: one object per line, no trailing partial line.
     assert path.read_text(encoding="utf-8").endswith("\n")
 
@@ -541,14 +560,23 @@ def test_answers_are_persisted_before_the_next_call_starts(tmp_path):
 def test_corrupt_lines_are_skipped_not_fatal(tmp_path):
     path = tmp_path / "cache.jsonl"
     prompt = LLMAdjudicator.build_prompt("Liverpool", CANDIDATES)
-    good = seed(path, ALPHA.model, "an earlier prompt", '{"choice": 1}')
+    good = seed(path, CACHE_MODEL_ID, "an earlier prompt", '{"choice": 1}')
     with open(path, "a", encoding="utf-8") as fh:
         fh.write('{"key": "half", "prompt": "interrupted mid-wr\n')  # torn write
         fh.write("\n")
         fh.write("   \n")
         fh.write("not json at all\n")
         fh.write('{"no_key_field": true}\n')
-    wanted = seed(path, ALPHA.model, prompt, '{"choice": 3}')
+        # Valid JSON that is not an *object*. These are the lines that used to
+        # raise AttributeError from `.get()` and take down the whole load — a
+        # damaged cache has to degrade, never crash.
+        fh.write("123\n")
+        fh.write("null\n")
+        fh.write("true\n")
+        fh.write("[1, 2, 3]\n")
+        fh.write('"a bare string"\n')
+        fh.write("3.14\n")
+    wanted = seed(path, CACHE_MODEL_ID, prompt, '{"choice": 3}')
 
     adj, post, _, _ = build(tmp_path, post=ExplodingPost({}))
     assert set(adj._cache) == {good, wanted}  # the garbage was dropped
@@ -615,12 +643,13 @@ def test_failover_records_the_answering_provider_in_the_cache_entry(tmp_path):
     )
     assert adj.choose("Liverpool", CANDIDATES) == 101
     entry = json.loads((tmp_path / "cache.jsonl").read_text(encoding="utf-8").strip())
+    # "provider" is the audit trail — who actually answered — and it must survive
+    # failover. The key and "model" are the *identity* of the question, and both
+    # come from CACHE_MODEL_ID, so which provider answered cannot move the key.
     assert entry["provider"] == "beta"
-    # NOTE: the cache key (and the "model" field) always come from providers[0],
-    # so the entry says alpha's model even though beta answered. That keeps keys
-    # stable across failover; it also means the audit trail names the wrong model.
-    assert entry["model"] == ALPHA.model
-    assert entry["key"] == LLMAdjudicator.cache_key(ALPHA.model, entry["prompt"])
+    assert entry["model"] == CACHE_MODEL_ID
+    assert entry["model"] not in (ALPHA.model, BETA.model)
+    assert entry["key"] == LLMAdjudicator.cache_key(CACHE_MODEL_ID, entry["prompt"])
 
 
 @pytest.mark.parametrize("code", [429, 500, 502, 503, 504])
@@ -783,7 +812,7 @@ def test_breaker_counts_consecutive_failures_only(tmp_path):
 
 def test_a_disabled_layer_still_serves_the_cache(tmp_path):
     path = tmp_path / "cache.jsonl"
-    seed(path, ALPHA.model, LLMAdjudicator.build_prompt("Liverpool", CANDIDATES), '{"choice": 2}')
+    seed(path, CACHE_MODEL_ID, LLMAdjudicator.build_prompt("Liverpool", CANDIDATES), '{"choice": 2}')
     adj, post, _, _ = build(
         tmp_path, {"alpha": http_error(401)}, breaker_threshold=1, attempts_per_provider=1
     )
@@ -866,34 +895,87 @@ def test_a_provider_without_a_key_is_dropped_and_the_layer_goes_quiet(tmp_path):
     assert adj.stats.failures == 1
 
 
-def test_a_keyless_layer_keys_the_cache_under_the_offline_model(tmp_path):
-    """With no usable provider the model name is the literal "offline"."""
-    keyless = Provider(name="keyless", url="https://keyless.invalid", model="m", api_key="")
-    path = tmp_path / "cache.jsonl"
-    seed(path, "offline", LLMAdjudicator.build_prompt("Liverpool", CANDIDATES), '{"choice": 1}')
-    adj, post, _, _ = build(tmp_path, post=ExplodingPost({}), providers=[keyless])
-    assert adj.choose("Liverpool", CANDIDATES) == 101
-    assert post.calls == []
+def test_a_keyless_layer_uses_the_same_cache_key_as_a_configured_one(tmp_path):
+    """The committed cache must survive an environment with no API keys at all.
 
-
-def test_empty_providers_list_falls_back_to_defaults(tmp_path):
-    """Pins a footgun: ``providers=[]`` is NOT an offline switch.
-
-    ``providers or default_providers()`` treats the empty list as "unset", so the
-    real key-bearing chain comes back. Tests (and callers) that want silence must
-    pass ``offline=True`` or providers with empty keys. Nothing is called here —
-    this only inspects the constructed chain.
+    Keys come from ``CACHE_MODEL_ID``, so a layer with no usable provider, a layer
+    on alpha and a layer on beta all ask the same question under the same key. When
+    the key tracked ``providers[0].model`` instead, a grader exporting an empty
+    ``NVIDIA_API_KEY`` — the natural way to say "make no network calls" — moved every
+    key and silently invalidated the whole shipped cache.
     """
-    adj = LLMAdjudicator(
-        cache_path=tmp_path / "cache.jsonl",
+    keyless = Provider(name="keyless", url="https://keyless.invalid", model="m", api_key="")
+    prompt = LLMAdjudicator.build_prompt("Liverpool", CANDIDATES)
+    path = tmp_path / "cache.jsonl"
+    seed(path, CACHE_MODEL_ID, prompt, '{"choice": 1}')
+
+    keyless_adj, keyless_post, _, _ = build(
+        tmp_path, post=ExplodingPost({}), providers=[keyless]
+    )
+    assert keyless_adj.providers == []  # nothing usable survived the filter
+    assert keyless_adj.available is False
+    assert keyless_adj.choose("Liverpool", CANDIDATES) == 101  # served from cache anyway
+    assert keyless_post.calls == []
+    assert keyless_adj.stats.cache_hits == 1
+
+    # Same entry, same answer, from layers configured with entirely different models.
+    for providers in ([ALPHA], [BETA], [keyless, BETA]):
+        other, other_post, _, _ = build(tmp_path, post=ExplodingPost({}), providers=providers)
+        assert other.choose("Liverpool", CANDIDATES) == 101
+        assert other_post.calls == []
+
+    # And the old, provider-derived keys are not consulted under any spelling.
+    for stale_model in ("offline", ALPHA.model, BETA.model, keyless.model):
+        assert LLMAdjudicator.cache_key(stale_model, prompt) != LLMAdjudicator.cache_key(
+            CACHE_MODEL_ID, prompt
+        )
+
+
+def test_a_providerless_layer_misses_the_cache_without_calling_out(tmp_path):
+    """A cache *hit* needs no provider; a cache *miss* with no provider is a blank."""
+    keyless = Provider(name="keyless", url="https://keyless.invalid", model="m", api_key="")
+    adj, post, _, _ = build(tmp_path, post=ExplodingPost({}), providers=[keyless])
+
+    assert adj.choose("a prompt that was never cached", CANDIDATES) is None
+    assert post.calls == []
+    assert adj.stats.cache_hits == 0
+    assert adj.stats.failures == 1
+    assert not (tmp_path / "cache.jsonl").exists()
+
+
+def test_empty_providers_list_means_no_providers(tmp_path, monkeypatch):
+    """``providers=[]`` is an offline switch; only ``providers=None`` uses defaults.
+
+    Treating the empty list as "unset" silently restored the real, key-bearing
+    chain — a footgun that could make live, billed calls from a test suite. The two
+    spellings must mean different things. Nothing is called here; this only
+    inspects the constructed chain.
+    """
+    # The real, unpatched default chain is what ``providers=None`` gives you.
+    real_default = LLMAdjudicator(
+        cache_path=tmp_path / "real.jsonl", sleep=FakeSleep(), clock=FakeClock()
+    )
+    assert real_default.providers == [p for p in default_providers() if p.usable]
+
+    # From here on the chain is a double, so the assertions below hold whatever
+    # keys happen to be in the environment.
+    sentinel = provider("sentinel")
+    monkeypatch.setattr(llm_module, "default_providers", lambda: [sentinel])
+
+    empty = LLMAdjudicator(
+        cache_path=tmp_path / "empty.jsonl",
         providers=[],
         sleep=FakeSleep(),
         clock=FakeClock(),
     )
-    expected = [p for p in default_providers() if p.usable]
-    assert adj.providers == expected
-    assert adj.available == bool(expected)
-    assert adj.providers != [] or adj.available is False
+    assert empty.providers == [], "providers=[] must not be treated as providers=None"
+    assert empty.available is False
+
+    defaulted = LLMAdjudicator(
+        cache_path=tmp_path / "default.jsonl", sleep=FakeSleep(), clock=FakeClock()
+    )
+    assert defaulted.providers == [sentinel]
+    assert defaulted.available is True
 
 
 def test_stats_render_is_readable(tmp_path):

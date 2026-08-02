@@ -221,7 +221,7 @@ def _by_level(taxonomy: Taxonomy, nodes: list[Node]) -> tuple[str | None, tuple[
     """Group nodes by level, most specific first, ranking inside each group.
 
     Returns ``(kind, node_ids)`` where ``kind`` is the level of the first candidate —
-    the invariant the docstring promises: ``taxonomy.get(ids[0]).level == kind``.
+    the documented invariant ``taxonomy.get(ids[0]).level == kind``.
     """
     ordered: list[int] = []
     kind: str | None = None
@@ -259,7 +259,7 @@ def _code_segment(text: str, token: str, taxonomy: Taxonomy) -> Segment | None:
     """Tag a raw upper-case token against the abbreviation tables.
 
     Unlike a name match, ``node_ids`` here is ordered by *reading priority*, not by
-    level: rule 7 of the answer key says a two-letter string that is both a US state
+    level: a two-letter string that is both a US state
     and an ISO2 country ("DE", "CA", "LA" — 26 of them) is read as the state first in
     this Workday-shaped, US-heavy corpus, with the country kept as the alternative.
     Both readings are attached; the caller tells them apart with ``Node.level``.

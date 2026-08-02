@@ -12,9 +12,9 @@ silently:
 
 * LEVEL PRIORITY RUNS BEFORE THE HOMONYM RULE. ``Moscow``/``Ontario``/``Puerto Rico``
   all look exactly like ``Liverpool`` to the homonym rule; only the ordering saves them.
-* THE LLM IS NEVER CONSULTED ON A DECIDED ROW. Enforced with adjudicators that raise
-  ``AssertionError`` from ``choose``, so a regression is a test failure and not a
-  silently larger API bill.
+* THE LLM IS NEVER CONSULTED ON A DECIDED ROW. Enforced with adjudicators that record
+  the call and then raise ``Tripwire`` from ``choose``, so a regression is a test
+  failure and not a silently larger API bill.
 * EVERY LAYER IS OPTIONAL. ``Pipeline(taxonomy)`` with no retriever and no adjudicator
   must still score the deterministic rows and still blank the two gold blanks.
 
@@ -83,6 +83,20 @@ LEVEL_PRIORITY_ROWS = ("Moscow", "Ontario", "Puerto Rico")
 # =========================================================================== #
 
 
+class Tripwire(BaseException):
+    """A "this call should never have happened" signal the Pipeline cannot swallow.
+
+    ``Pipeline._ask_llm`` and ``Pipeline._retrieve`` both wrap their optional layer in
+    ``except Exception`` so a dying provider costs one row instead of the run. That
+    guard is correct, but it also silently absorbs an ``AssertionError`` raised by a
+    fake to mean "you were not supposed to call me" — which would turn the
+    never-called guarantees below into tests that pass no matter what. Deriving from
+    ``BaseException`` puts the tripwire outside the guard, so a forbidden call still
+    fails the test that forbade it. The fakes also *record* the forbidden call, so the
+    guarantee is pinned twice over.
+    """
+
+
 class FakeRetriever:
     """Records every query. ``available=False`` makes any query a test failure."""
 
@@ -96,9 +110,9 @@ class FakeRetriever:
         return self._available
 
     def candidates(self, query: str, k: int = LLM_CANDIDATE_K) -> list[tuple[int, float]]:
-        if not self._available:
-            raise AssertionError(f"unavailable retriever was queried with {query!r}")
         self.queries.append((query, k))
+        if not self._available:
+            raise Tripwire(f"unavailable retriever was queried with {query!r}")
         return [(node_id, 0.9 - i * 0.01) for i, node_id in enumerate(self._node_ids)][:k]
 
 
@@ -124,10 +138,12 @@ class ForbiddenAdjudicator:
 
     available = True
 
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
     def choose(self, raw_text: str, candidates: Sequence[tuple[int, str]]) -> int | None:
-        raise AssertionError(
-            f"adjudicator consulted for {raw_text!r}, which must be decided by rule"
-        )
+        self.calls.append(raw_text)
+        raise Tripwire(f"adjudicator consulted for {raw_text!r}, which must be decided by rule")
 
 
 class ExplodingAdjudicator:
@@ -391,12 +407,15 @@ def test_country_beats_admin1_of_the_same_name(pipeline: Pipeline, tax: Taxonomy
 def test_rule_decided_rows_never_reach_the_adjudicator(tax: Taxonomy, raw: str) -> None:
     """Abstention and level priority both ``return`` before the LLM block.
 
-    ``ForbiddenAdjudicator.choose`` raises, so any consultation fails this test rather
-    than quietly costing an API call — and, worse, letting the model's own (measured to
-    be near-inverted) sense of ambiguity leak into the abstention decision.
+    ``ForbiddenAdjudicator.choose`` records the call and raises ``Tripwire``, so any
+    consultation fails this test rather than quietly costing an API call — and, worse,
+    letting the model's own (measured to be near-inverted) sense of ambiguity leak into
+    the abstention decision.
     """
-    pipeline = Pipeline(tax, retriever=FakeRetriever([PARIS_FR]), adjudicator=ForbiddenAdjudicator())
+    adjudicator = ForbiddenAdjudicator()
+    pipeline = Pipeline(tax, retriever=FakeRetriever([PARIS_FR]), adjudicator=adjudicator)
     result = pipeline.resolve(raw)
+    assert adjudicator.calls == [], "decided rows must not reach the LLM"
     assert result.decided is True
     assert result.rule in ("dominance_blank", "dominance_resolved", "level_priority")
 
@@ -416,6 +435,7 @@ def test_the_two_named_rows_specifically(tax: Taxonomy, raw: str) -> None:
     adjudicator = ForbiddenAdjudicator()
     pipeline = Pipeline(tax, retriever=FakeRetriever([UNITED_STATES]), adjudicator=adjudicator)
     result = pipeline.resolve(raw)  # must not raise
+    assert adjudicator.calls == []
     assert result.decided
     assert result.rule != "llm_choice"
 
@@ -510,6 +530,7 @@ def test_no_candidates_means_no_call_and_a_blank(tax: Taxonomy) -> None:
 
     result = pipeline.resolve("Centroamérica y Caribe, Regional")
 
+    assert adjudicator.calls == []
     assert result.node_id is None
     assert result.decided is True
     assert result.rule == "no_candidates"
@@ -547,22 +568,20 @@ def test_unavailable_adjudicator_is_never_called(tax: Taxonomy) -> None:
 # 4. Trust boundary: what the pipeline does with an off-menu answer
 # =========================================================================== #
 #
-# CHARACTERISATION, NOT ENDORSEMENT. The docstring on resolve() says the LLM's
-# "output is constrained to the candidates we hand it", and LLMAdjudicator.choose()
-# does guarantee that: parse_choice() returns a 1-based index into the list it was
-# given, and choose() dereferences `candidates[index - 1][0]`. But Pipeline itself
-# performs NO membership check on the returned id — the constraint lives entirely in
-# the adjudicator. These two tests pin exactly what happens when that contract is
-# broken, so a future adjudicator (a different provider, a tool-calling API, a
-# hand-rolled stub) cannot regress the guarantee unnoticed. See "concerns".
+# DEFENCE IN DEPTH. The docstring on resolve() says the LLM's "output is constrained
+# to the candidates we hand it", and LLMAdjudicator.choose() already guarantees that:
+# parse_choice() returns a 1-based index into the list it was given, and choose()
+# dereferences `candidates[index - 1][0]`. The Pipeline does not take that on trust —
+# it re-checks membership itself, so the guarantee survives a future adjudicator (a
+# different provider, a tool-calling API, a hand-rolled stub) that does not honour it.
+# These two tests break the contract deliberately and assert the id is discarded.
 
 
-def test_off_menu_id_is_currently_emitted_verbatim(tax: Taxonomy) -> None:
-    """An adjudicator returning an id it was never offered is NOT filtered out.
+def test_off_menu_id_is_rejected_and_the_row_blanks(tax: Taxonomy) -> None:
+    """An adjudicator returning an id it was never offered is filtered out.
 
-    Moscow oblast was never in the candidate list, yet it becomes the answer. This
-    documents present behaviour; if a membership guard is ever added, this test should
-    be inverted to assert the row blanks instead.
+    Moscow oblast was never in the candidate list, so it cannot become the answer:
+    the row falls through to the blank rule with its real candidates intact.
     """
     offered_ids = [PARIS_FR, LONDON_UK]
     adjudicator = FakeAdjudicator(answer=MOSCOW_OBLAST)
@@ -572,21 +591,33 @@ def test_off_menu_id_is_currently_emitted_verbatim(tax: Taxonomy) -> None:
 
     assert ids(adjudicator.calls[0][1]) == offered_ids
     assert MOSCOW_OBLAST not in offered_ids
-    assert result.node_id == MOSCOW_OBLAST, "pipeline does not re-check membership"
-    assert result.rule == "llm_choice"
+    assert result.node_id is None, "pipeline must re-check membership"
+    assert result.decided is True
+    assert result.rule == "llm_none"
+    assert result.candidates == tuple(offered_ids)
+    assert pipeline.stats.llm_resolved == 0
+    assert pipeline.stats.llm_blank == 1
 
 
-def test_off_taxonomy_id_raises_rather_than_being_emitted(tax: Taxonomy) -> None:
-    """An id that is not a node at all fails loudly inside ``taxonomy.get``.
+def test_off_taxonomy_id_is_rejected_rather_than_raising(tax: Taxonomy) -> None:
+    """An id that is not a node at all is discarded before ``taxonomy.get`` sees it.
 
-    Loud is better than a bogus node_id in output.csv, but it is still an uncaught
-    exception on a path main.py documents as never able to stop the run.
+    The membership check runs against the candidate list, so a bogus id never
+    reaches the lookup that would raise. main.py promises the run always finishes;
+    this is the assertion that keeps that promise honest.
     """
     adjudicator = FakeAdjudicator(answer=99_999_999)
     pipeline = Pipeline(tax, retriever=FakeRetriever([PARIS_FR]), adjudicator=adjudicator)
 
-    with pytest.raises(KeyError, match="no such node_id: 99999999"):
-        pipeline.resolve(NO_LEXICAL_MATCH)
+    result = pipeline.resolve(NO_LEXICAL_MATCH)
+
+    assert result.node_id is None
+    assert result.decided is True
+    assert result.rule == "llm_none"
+    assert result.candidates == (PARIS_FR,)
+    assert pipeline.stats.llm_resolved == 0
+    # The run keeps going: the next row is unaffected by the bogus answer.
+    assert pipeline.resolve("Paris, France").node_id == PARIS_FR
 
 
 def test_a_well_behaved_adjudicator_can_only_answer_from_the_menu(tax: Taxonomy) -> None:
@@ -641,7 +672,12 @@ def test_bare_pipeline_still_scores_the_measured_validation_result(
 
 
 def test_unavailable_retriever_is_never_queried(tax: Taxonomy) -> None:
-    """``FakeRetriever.candidates`` raises when unavailable, so a query is a failure."""
+    """``FakeRetriever.candidates`` records the query and then raises ``Tripwire``.
+
+    Recording *before* raising is the load-bearing part: ``_retrieve`` swallows
+    ``Exception``, so a fake that only raised could be silenced by the very guard this
+    module also tests, and "was it queried?" would become unanswerable.
+    """
     retriever = FakeRetriever([PARIS_FR], available=False)
     pipeline = Pipeline(tax, retriever=retriever, adjudicator=None)
 
@@ -664,22 +700,96 @@ def test_unavailable_retriever_leaves_only_deterministic_candidates(tax: Taxonom
     assert result.rule == "llm_none"
 
 
-def test_exploding_adjudicator_propagates(tax: Taxonomy) -> None:
-    """CHARACTERISATION: Pipeline does not wrap ``choose`` in a try/except.
+def test_exploding_adjudicator_degrades_to_a_blank_row(tax: Taxonomy) -> None:
+    """An adjudicator that dies mid-call costs one row, not the process.
 
     The real LLMAdjudicator swallows its own network failures (``_call_with_failover``
     catches ``Exception`` and a circuit breaker disables it after repeated failures),
-    so in the shipped configuration this path is unreachable. But the Pipeline itself
-    has no guard, so any adjudicator that raises takes the whole run down. See
-    "concerns" — this is the one place where "the run always finishes" is not enforced
-    by the resolver.
+    so in the shipped configuration this path is unreachable — but the Pipeline does
+    not rely on that. It guards the call itself, because main.py promises the run
+    always finishes and an optional layer must never be able to break that promise.
     """
     adjudicator = ExplodingAdjudicator()
     pipeline = Pipeline(tax, retriever=FakeRetriever([PARIS_FR]), adjudicator=adjudicator)
 
-    with pytest.raises(RuntimeError, match="provider exploded"):
-        pipeline.resolve(NO_LEXICAL_MATCH)
-    assert adjudicator.calls == 1
+    result = pipeline.resolve(NO_LEXICAL_MATCH)
+
+    assert adjudicator.calls == 1  # it really was consulted, and it really raised
+    assert result.node_id is None
+    assert result.decided is True, "an escalation would strand the row undecided"
+    assert result.rule == "llm_none"
+    assert result.candidates == (PARIS_FR,)
+    assert pipeline.stats.llm_resolved == 0
+    assert pipeline.stats.llm_blank == 1
+
+    # The run continues: the next rows still resolve, and the layer is still asked.
+    assert pipeline.resolve("Paris, France").node_id == PARIS_FR
+    assert pipeline.resolve(NO_LEXICAL_MATCH).decided is True
+    assert adjudicator.calls == 2
+
+
+def test_exploding_retriever_degrades_to_the_deterministic_candidates(tax: Taxonomy) -> None:
+    """The same guarantee for the other optional layer: retrieval is best-effort.
+
+    A retriever that raises must not take the run down either — the deterministic
+    seed still stands and the adjudicator is still asked about it.
+    """
+
+    class ExplodingRetriever:
+        available = True
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def candidates(self, query: str, k: int = LLM_CANDIDATE_K):
+            self.calls += 1
+            raise RuntimeError("embedding index exploded")
+
+    retriever = ExplodingRetriever()
+    adjudicator = FakeAdjudicator(answer=MANHATTAN_KS)
+    pipeline = Pipeline(tax, retriever=retriever, adjudicator=adjudicator)
+
+    result = pipeline.resolve("Manhattan")
+
+    assert retriever.calls == 1
+    assert ids(adjudicator.calls[0][1]) == [MANHATTAN_KS]  # the deterministic seed
+    assert result.node_id == MANHATTAN_KS
+    assert result.decided is True
+
+    # A row with no deterministic seed at all still finishes, just blank.
+    blank = pipeline.resolve(NO_LEXICAL_MATCH)
+    assert blank.decided is True
+    assert blank.node_id is None
+    assert blank.rule == "no_candidates"
+
+
+def test_the_guard_catches_exception_and_not_baseexception(tax: Taxonomy) -> None:
+    """Degrading on a provider failure must not also swallow a Ctrl-C.
+
+    ``except Exception`` is the correct width: it absorbs a dying provider but lets
+    ``KeyboardInterrupt`` and ``SystemExit`` through, so the operator can still stop a
+    run. Widening it to ``BaseException`` would make the process unkillable mid-row.
+    """
+    for exc in (KeyboardInterrupt, SystemExit):
+
+        class Rude:
+            available = True
+
+            def choose(self, raw_text, candidates):
+                raise exc("stop the run")
+
+            def candidates(self, query, k=LLM_CANDIDATE_K):
+                raise exc("stop the run")
+
+        # The adjudicator is only reached when there is something to adjudicate.
+        rude_llm = Pipeline(tax, retriever=FakeRetriever([PARIS_FR]), adjudicator=Rude())
+        with pytest.raises(exc):
+            rude_llm.resolve(NO_LEXICAL_MATCH)
+
+        # "Manhattan" has a deterministic seed, so retrieval really is consulted.
+        rude_retriever = Pipeline(tax, retriever=Rude(), adjudicator=None)
+        with pytest.raises(exc):
+            rude_retriever.resolve("Manhattan")
 
 
 def test_exploding_adjudicator_cannot_touch_the_rule_decided_rows(tax: Taxonomy) -> None:
@@ -846,6 +956,6 @@ def test_the_two_gold_blanks_are_stable_across_runs(tax: Taxonomy) -> None:
 def test_validation_has_exactly_two_blank_answers() -> None:
     """The calibration set the whole abstention policy rests on."""
     cases = load_cases()
-    blanks = [case.raw_text for case in cases if case.gold_node_id is None]
+    blanks = {case.raw_text for case in cases if case.gold_node_id is None}
     assert len(cases) == 82
-    assert blanks == list(BLANKING_ROWS) or sorted(blanks) == sorted(BLANKING_ROWS)
+    assert blanks == set(BLANKING_ROWS)

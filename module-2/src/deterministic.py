@@ -64,7 +64,7 @@ LOCALITY_KINDS: frozenset[str] = CODE_KINDS | NAME_KINDS
 #: predecessors: "Rhône-Alpes" not "Auvergne-Rhône-Alpes", "Bourgogne" not
 #: "Bourgogne-Franche-Comté"). Needed because the taxonomy has no department tier, so
 #: ``Wissous (91)`` — a town far below the population cutoff — can only be answered by
-#: rolling 91 up to Île-de-France, which is what the answer key does.
+#: rolling 91 up to Île-de-France.
 #:
 #: Written as region -> department list and inverted at import: 13 lines instead of 96,
 #: and a typo shows up as a duplicate key rather than as a silent mis-mapping.
@@ -252,7 +252,7 @@ class _Resolver:
     ) -> _Constraints:
         """Turn the segments to the right of the candidate into containment tests.
 
-        Only trailing segments are consulted. Rule 1 of the answer key says trailing
+        Only trailing segments are consulted: trailing
         segments *filter*; leading ones do not, which is the difference between
         ``Independencia, Lima`` (Independencia is a district of Lima, so ``Lima`` wins
         with no help from its left neighbour) and ``Lexington, Boston, USA``.
@@ -552,7 +552,7 @@ class _Resolver:
         """Nothing lexical survived. A postcode still pins a region; otherwise escalate.
 
         ``Wissous (91)`` has no node — the town is far below the population cutoff — but
-        department 91 is Île-de-France, and the answer key rolls up rather than blanking.
+        department 91 is Île-de-France; roll up rather than blank.
         """
         key = _department_key(parsed.fr_department)
         if SIGNAL_FR_POSTAL in parsed.signals and key in self._fr_regions:

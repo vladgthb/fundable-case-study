@@ -1,8 +1,8 @@
 """Write output.csv in exactly the format data/validation.csv uses.
 
-The README says validation.csv "is written in exactly this format, so you can diff
-your output against it directly", so the format is not a matter of taste — it is
-checked by diff. Two details decide it, and both were verified against the bytes of
+The reference file validation.csv defines the expected format, and conformance is
+checked by byte diff rather than by field comparison, so the format is not a matter of
+taste. Two details decide it, and both were verified against the bytes of
 the shipped files:
 
 * **CRLF line endings.** All three supplied CSVs use ``\\r\\n``. Python's ``csv``

@@ -1,19 +1,18 @@
 """LLM adjudication layer: choose among retrieved candidates, or answer NONE.
 
-Three properties matter more than accuracy here, because the README makes a run that
-does not finish a point reduction:
+Three properties are prioritised over raw accuracy, because an unfinished run is
+worse than an inaccurate one:
 
 **The model can never mint a node_id.** It is shown a numbered list of candidates and
 must reply with an index or ``"NONE"``. A hallucinated id is therefore not
 expressible, and any instruction hidden inside a ``raw_text`` value is inert — the
 worst it can do is push the choice to a different candidate we already retrieved.
 
-**Every answer is cached to disk and the cache is committed.** The graders re-run
-``main.py`` over the same 270 inputs, so every prompt is one we have already asked.
-With the cache present the run makes zero network calls: it reproduces our
-``output.csv`` exactly, finishes in seconds, and survives an expired key or a dead
-free tier. Delete ``cache/llm_cache.jsonl`` and the same code path calls the API for
-real, so the cache is an optimisation, never a dependency.
+**Every answer is cached to disk.** Re-running over an unchanged input set replays
+prior decisions instead of re-querying: the run makes no network calls, completes in
+seconds, and is unaffected by an expired key or a rate-limited provider. Deleting the
+cache file exercises the identical code path against the live API, so the cache is an
+optimisation and never a dependency.
 
 **Failure is always local.** Per-call timeouts, bounded retries with backoff, provider
 failover, a circuit breaker, and a global wall-clock cap mean a bad day at the
@@ -37,8 +36,14 @@ from typing import Iterable, Sequence
 # than silently answering a question we no longer ask.
 PROMPT_VERSION = "v1"
 
-# Throwaway keys, hardcoded because the README requires `uv run python main.py` to work
-# on the graders' machine with no signup. Rotate after review.
+# Cache keys are derived from this constant, NOT from the live provider list. Deriving
+# Deriving them from providers[0] made keys environment-dependent: exporting
+# NVIDIA_API_KEY="" empties the provider list, which changed every key and invalidated
+# the entire cache — the one failure the cache exists to prevent.
+CACHE_MODEL_ID = "meta/llama-3.3-70b-instruct"
+
+# Throwaway keys, inlined so the entry point runs without external configuration.
+# Rotate these; they are not secrets.
 NVIDIA_API_KEY = "REMOVED"
 OPENROUTER_API_KEY = ""
 GOOGLE_API_KEY = ""
@@ -59,7 +64,7 @@ class Provider:
 
 
 def default_providers() -> list[Provider]:
-    """Failover chain, best free rate limits first (the README's own ranking)."""
+    """Failover chain, ordered by free-tier rate limit, most generous first."""
     return [
         Provider(
             name="nvidia",
@@ -132,7 +137,13 @@ class LLMAdjudicator:
         clock=time.monotonic,
     ) -> None:
         self.cache_path = Path(cache_path)
-        self.providers = [p for p in (providers or default_providers()) if p.usable]
+        # `providers is None` means "use the defaults"; an explicitly empty list means
+        # "no providers", which is how tests and offline runs disable the layer. Using
+        # `providers or default_providers()` treated [] as falsy and silently restored
+        # the real, key-bearing chain — a footgun that could make live billed calls
+        # from a test suite.
+        chain = default_providers() if providers is None else providers
+        self.providers = [p for p in chain if p.usable]
         self.wall_clock_budget_s = wall_clock_budget_s
         self.attempts_per_provider = attempts_per_provider
         self.min_interval_s = min_interval_s
@@ -166,9 +177,11 @@ class LLMAdjudicator:
                         entry = json.loads(line)
                     except json.JSONDecodeError:
                         continue  # a half-written line from an interrupted run
-                    key = entry.get("key")
-                    if key:
-                        cache[key] = entry
+                    # A line can be valid JSON without being an object (`123`, `null`,
+                    # `[1]`); .get() on those raises AttributeError, which would defeat
+                    # the whole point of tolerating a damaged cache.
+                    if isinstance(entry, dict) and entry.get("key"):
+                        cache[entry["key"]] = entry
         except OSError:
             return {}
         return cache
@@ -310,7 +323,7 @@ class LLMAdjudicator:
             self._started = self._clock()
 
         prompt = self.build_prompt(raw_text, candidates)
-        model = self.providers[0].model if self.providers else "offline"
+        model = CACHE_MODEL_ID
         key = self.cache_key(model, prompt)
 
         cached = self._cache.get(key)

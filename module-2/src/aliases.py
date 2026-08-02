@@ -198,7 +198,7 @@ def _folded(pairs: dict[str, str]) -> dict[str, str]:
 
 
 #: Exonyms, historic names, nicknames, and sub-city units that roll up to their
-#: containing city. Sub-city rollup is the validated convention: the answer key maps
+#: containing city. Sub-city rollup is the observed convention:
 #: ``Independencia, Lima -> Lima`` and ``Long Island City -> New York City``.
 CITY_ALIASES: dict[str, str] = _folded({
     # New York and its boroughs / neighbourhoods (no sub-city tier exists)
@@ -286,7 +286,7 @@ ADMIN1_ALIASES: dict[str, str] = _folded({
 })
 
 #: Vague or supra-national regions, mapped to the smallest node that contains them.
-#: The answer key never blanks these — ``Remote - EU -> Europe``, ``Remote (US) ->
+#: These are never left blank — ``Remote - EU -> Europe``, ``Remote (US) ->
 #: United States`` — so "roll up, do not abstain" is the validated behaviour.
 REGION_TERMS: dict[str, tuple[str, str]] = {
     fold(k): v for k, v in {

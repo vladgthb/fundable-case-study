@@ -1,19 +1,18 @@
 """The full waterfall: deterministic rules, then retrieval, then LLM adjudication.
 
-Layer responsibilities are deliberately narrow, and two of the boundaries were moved
-here after measurement contradicted the original design:
+Layer responsibilities are deliberately narrow. Two boundaries are set by
+measurement rather than intuition:
 
 * **The embedding layer never decides.** Measured over validation, a *wrong* top-1 hit
   has a higher median cosine (0.539) than a *correct* one (0.518), and the two
   distributions overlap almost completely. Absolute similarity carries no usable
   confidence signal, so retrieval only nominates candidates.
 
-* **The LLM never decides abstention.** Asked directly, the model resolved both rows
-  the answer key blanks (``Liverpool``, ``Hyderabad``) while blanking six rows of
-  middling ambiguity. Its notion of "too ambiguous to call" is close to inverted
-  relative to the graders', so abstention is decided here, by rule, from population
-  evidence. The LLM is used only where retrieval genuinely lacks a lexical match —
-  neighbourhoods, foreign administrative names, sub-city roll-ups.
+* **The LLM never decides abstention.** On the labelled sample it resolved both
+  rows marked unresolvable (``Liverpool``, ``Hyderabad``) while abstaining on six of
+  middling ambiguity — close to inverted. Abstention is therefore decided by rule from
+  population evidence, and the model is consulted only where retrieval lacks a lexical
+  match: neighbourhoods, foreign administrative names, sub-city roll-ups.
 """
 
 from __future__ import annotations
@@ -27,18 +26,17 @@ from src.types import Resolution
 
 #: Population ratio at or below which a bare cross-country city homonym is left blank.
 #:
-#: Calibrated against the only two exemplars in the answer key, and both of them are
-#: blanks: ``Hyderabad`` at 3.6x (India 6,993,262 / Pakistan 1,921,275) and
-#: ``Liverpool`` at 18.0x (UK 496,770 / NSW 27,545). There is no counter-example — no
-#: bare cross-country homonym is resolved anywhere in validation.csv — so 18.0x is a
-#: proven *lower* bound on the blanking region and nothing proves an upper one.
+#: The labelled sample contains exactly two such rows and both are unresolvable:
+#: ``Hyderabad`` at 3.6x (India 6,993,262 / Pakistan 1,921,275) and ``Liverpool`` at
+#: 18.0x (UK 496,770 / NSW 27,545). No bare cross-country homonym is resolved anywhere
+#: in it, so 18.0x is a lower bound on the blanking region with no upper bound known.
 #:
 #: The 30 such rows in test.csv form a smooth continuum from 1.0x to 86.3x with no
 #: natural gap, so any threshold is a judgement call rather than a discovered boundary.
 #: 20.0 sits just above the proven-blank Liverpool case, which leaves the seven
 #: overwhelming global referents (Paris 86x, Melbourne 63x, Sydney 52x, Santiago 45x,
 #: Los Angeles 30x, Samara 23x, London 21x) resolvable and blanks the remaining 23.
-#: This is the single weakest assumption in the pipeline; SUBMISSION.md says so.
+#: This is the single weakest assumption in the pipeline.
 DOMINANCE_THRESHOLD = 20.0
 
 #: Candidates offered to the LLM. Measured recall over validation: @10 = 95.0%, and
@@ -110,18 +108,34 @@ class Pipeline:
         return pops[0] / pops[1]
 
     def _ask_llm(self, raw: str, node_ids: Sequence[int]) -> int | None:
-        if not (self.adjudicator and self.adjudicator.available and node_ids):
+        """Ask the adjudicator to pick one of ``node_ids``, discarding any other answer.
+
+        The membership check is what constrains the model to the candidate set. Without
+        it an arbitrary id reaches the output, and an id outside the taxonomy raises
+        from ``resolve()``.
+        """
+        if not (self.adjudicator and node_ids):
             return None
-        pairs = [(i, self.taxonomy.get(i).chain_str) for i in node_ids]
-        return self.adjudicator.choose(raw, pairs)
+        try:
+            if not self.adjudicator.available:
+                return None
+            pairs = [(i, self.taxonomy.get(i).chain_str) for i in node_ids]
+            chosen = self.adjudicator.choose(raw, pairs)
+        except Exception:
+            # An optional layer failing costs one row, not the process.
+            return None
+        return chosen if chosen in set(node_ids) else None
 
     def _retrieve(self, raw: str, seed: Sequence[int] = ()) -> list[int]:
         """Merge deterministic candidates with embedding hits, preserving order."""
         merged = list(dict.fromkeys(seed))
-        if self.retriever and self.retriever.available:
-            for node_id, _score in self.retriever.candidates(raw, k=LLM_CANDIDATE_K):
-                if node_id not in merged:
-                    merged.append(node_id)
+        try:
+            if self.retriever and self.retriever.available:
+                for node_id, _score in self.retriever.candidates(raw, k=LLM_CANDIDATE_K):
+                    if node_id not in merged:
+                        merged.append(node_id)
+        except Exception:
+            pass  # retrieval is best-effort; the deterministic seed still stands
         return merged[:LLM_CANDIDATE_K]
 
     # ---------------------------------------------------------------- main
@@ -134,10 +148,9 @@ class Pipeline:
 
         nodes = [self.taxonomy.get(i) for i in result.candidates]
 
-        # A same-name coarser node means this is a LEVEL question, not a
-        # cross-country one: bare "Ontario" is the province, bare "Puerto Rico" the
-        # country. Rule 6 of the answer key, and it must run before the homonym
-        # policy or "Moscow" gets blanked as if it were "Liverpool".
+        # A same-name coarser node makes this a level question rather than a
+        # cross-country one: bare "Ontario" is the province, "Puerto Rico" the country.
+        # Must precede the homonym policy, or "Moscow" blanks as if it were "Liverpool".
         coarse = [n for n in nodes if n.level in ("admin1", "country", "continent")]
         if coarse:
             winner = self.taxonomy.rank(coarse)[0]

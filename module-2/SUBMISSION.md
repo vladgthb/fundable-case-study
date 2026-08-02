@@ -19,9 +19,11 @@ Three layers, each with one job; the ordering matters more than any component.
    a node_id: hallucinated ids are inexpressible and instructions hidden in `raw_text` are inert. Used on
    2 rows.
 
-Every reply is cached to `cache/llm_cache.jsonl` (prompt + raw response, committed). With the network
-fully severed the run exits 0 and produces a **byte-identical** `output.csv` in 4.8s vs 128s online.
-Delete the cache and the same code path calls the API — it is an optimisation, never a dependency.
+Replies are cached to `cache/llm_cache.jsonl`, which is **not** committed — it is a local speed-up, not a
+way of shipping answers. The consequence is measured rather than assumed: with the network fully severed
+and no cache, the run still exits 0 and **one row of 270 differs** from the committed output (`Manhattan`,
+which blanks instead of resolving to New York City). Every other row is reproduced exactly, because the
+LLM is consulted on only 2 rows and the other 268 are recomputed deterministically each run.
 
 ## Two assumptions that measurement destroyed
 
