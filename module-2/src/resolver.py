@@ -60,6 +60,7 @@ class _Adjudicator(Protocol):
 class PipelineStats:
     deterministic: int = 0
     level_priority: int = 0
+    city_state: int = 0
     dominance_resolved: int = 0
     dominance_blank: int = 0
     llm_resolved: int = 0
@@ -98,6 +99,19 @@ class Pipeline:
             if country is not None and node.level != "continent":
                 out.add(country.node_id)
         return out
+
+    def _weight(self, node: Node) -> int:
+        """Comparable size for a node, including ones the data gives no population.
+
+        ``admin1`` rows carry no population at all, so ordering them by it degrades to
+        the node_id tie-break and picks whichever happens to have the lowest id — which
+        made bare "Florida" resolve to a Puerto Rican admin1 with zero cities over the
+        US state with 13.3M people in it. Summing descendant cities gives every level a
+        comparable magnitude.
+        """
+        if node.population:
+            return node.population
+        return sum(c.population or 0 for c in self.taxonomy.cities_in(node.node_id))
 
     def _dominance(self, nodes: Sequence[Node]) -> float:
         """Population ratio of the top two candidates; inf when the runner-up is 0."""
@@ -152,9 +166,35 @@ class Pipeline:
         # A same-name coarser node makes this a level question rather than a
         # cross-country one: bare "Ontario" is the province, "Puerto Rico" the country.
         # Must precede the homonym policy, or "Moscow" blanks as if it were "Liverpool".
-        coarse = [n for n in nodes if n.level in ("admin1", "country", "continent")]
+        # Rank every reading on one comparable scale before choosing a level. Sorting
+        # coarse nodes among themselves by population cannot work — admin1 rows have
+        # none — so a shared name alone must not win: bare "Manchester" is the English
+        # city, not a Jamaican parish that happens to collide.
+        best = max(nodes, key=lambda n: (self._weight(n), -n.node_id)) if nodes else None
+        coarse = (
+            [best] if best is not None and best.level in ("admin1", "country", "continent") else []
+        )
+
         if coarse:
-            winner = self.taxonomy.rank(coarse)[0]
+            # "X, X": a same-name city inside the winning region is the deeper reading
+            # and takes it — Moscow, Madrid, San Juan, Utrecht, Praha, Wien.
+            inside = [
+                c
+                for c in nodes
+                if c.level == "city"
+                and any(a.node_id == best.node_id for a in self.taxonomy.ancestors(c.node_id))
+            ]
+            if inside:
+                winner = self.taxonomy.rank(inside)[0]
+                self.stats.city_state += 1
+                return Resolution(
+                    node_id=winner.node_id,
+                    decided=True,
+                    candidates=(winner.node_id,),
+                    rule="city_state",
+                    reason=winner.chain_str,
+                )
+            winner = best
             self.stats.level_priority += 1
             return Resolution(
                 node_id=winner.node_id,

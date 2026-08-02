@@ -10,8 +10,13 @@ show the threshold is doing the work rather than some other rule coincidentally 
 Three boundaries are also pinned here because they are the ones a refactor breaks
 silently:
 
-* LEVEL PRIORITY RUNS BEFORE THE HOMONYM RULE. ``Moscow``/``Ontario``/``Puerto Rico``
-  all look exactly like ``Liverpool`` to the homonym rule; only the ordering saves them.
+* THE COARSE-READING RULES RUN BEFORE THE HOMONYM RULE. ``Florida``/``Ontario``/
+  ``Puerto Rico`` and ``Moscow``/``Madrid``/``San Juan`` all look exactly like
+  ``Liverpool`` to the homonym rule; only the ordering saves them. *Which* reading wins
+  is decided by ``Pipeline._weight``, which puts every candidate on one scale — an
+  ``admin1`` in this data carries no population at all, so ranking the coarse tier by
+  population degrades to "lowest node_id wins" and hands bare ``Florida`` to a Puerto
+  Rican region with no cities in it.
 * THE LLM IS NEVER CONSULTED ON A DECIDED ROW. Enforced with adjudicators that record
   the call and then raise ``Tripwire`` from ``choose``, so a regression is a test
   failure and not a silently larger API bill.
@@ -52,16 +57,36 @@ PARIS_FR = 15311            # pop 2,138,551
 PARIS_TX = 34552            # pop 24,782   -> 86.3x, resolves
 SYDNEY_AU = 4802            # 52.4x, resolves
 
-# --- same-name coarser node, the level-priority shape -----------------------
-MOSCOW_OBLAST = 3055        # admin1, population empty
-MOSCOW_CITY_RU = 30165      # city, pop 10,381,222
+# --- same-name coarser node, the coarse-reading shapes ----------------------
+# No admin1 anywhere in this data carries a population, so every weight below that is
+# not None is the summed population of the node's descendant cities.
+FLORIDA_US_STATE = 3881     # admin1, population empty, weight 13,283,333 over 248 cities
+FLORIDA_PR = 2870           # admin1, population empty, weight 0 — it has NO cities
+FLORIDA_UY = 3941           # admin1, population empty, weight 32,234 over one city
+FLORIDA_CU_CITY = 11952     # city, pop 63,007 — the largest place *named* Florida
+MOSCOW_OBLAST = 3055        # admin1, population empty, weight 18,253,870
+MOSCOW_CITY_RU = 30165      # city, pop 10,381,222, inside the oblast
 MOSCOW_ID_US = 36498        # city, pop 25,060
-ONTARIO_PROVINCE = 734      # admin1, population empty
-ONTARIO_CA_CITY = 36201     # city, pop 171,214
-PUERTO_RICO_COUNTRY = 190   # country, pop 3,195,153
+ONTARIO_PROVINCE = 734      # admin1, population empty, weight 15,503,808
+ONTARIO_CA_CITY = 36201     # city, pop 171,214 (California, not Canada)
+PUERTO_RICO_COUNTRY = 190   # country, pop 3,195,153 — a coarse node with its own number
 PUERTO_RICO_CO_CITY = 11608
 PUERTO_RICO_AR_CITY = 4463
-GEORGIA_COUNTRY = 86        # country vs. the US state, same shape
+GEORGIA_COUNTRY = 86        # country, pop 3,704,500
+GEORGIA_US_STATE = 3882     # admin1, population empty, weight 3,456,593 — the near miss
+MADRID_PROVINCE = 1213      # admin1, population empty, weight 12,573,658
+MADRID_CITY = 14470         # city, pop 3,255,944, inside the province
+SAN_JUAN_PR_PROVINCE = 2907 # admin1, population empty, weight 418,140 (one city)
+SAN_JUAN_PR_CITY = 29278    # city, pop 418,140, inside it
+SAN_JUAN_AR_PROVINCE = 386  # admin1, weight 361,618 — lower id, so rank() picked it
+ALEXANDRIA_EG_GOV = 1190    # admin1, population empty, weight 5,369,848
+ALEXANDRIA_EG_CITY = 13962  # city, pop 5,263,542, inside it
+
+# --- a city that outweighs every coarse reading of its own name -------------
+MANCHESTER_UK = 16147       # city, pop 568,996
+MANCHESTER_NH_US = 35326    # city, pop 110,229   -> 5.2x, blanks
+MANCHESTER_JM_PARISH = 1740 # admin1, population empty, weight 47,115 over one city
+BIRMINGHAM_UK = 16515       # city, pop 1,157,603 -> 5.9x, blanks; no coarse homonym
 
 # --- the retrieval-gap shape ------------------------------------------------
 MANHATTAN_KS = 33921        # the only lexical match for bare "Manhattan"
@@ -72,10 +97,25 @@ UNITED_STATES = 241
 # escalates it with zero candidates, so it is pure retrieval-gap territory.
 NO_LEXICAL_MATCH = "Zzyzx Quadrant Nine"
 
-# Rows that reach the abstention/level-priority rules, i.e. the ones this module owns.
+# Rows that reach the abstention/coarse-reading rules, i.e. the ones this module owns.
 BLANKING_ROWS = ("Liverpool", "Hyderabad")
 DOMINANT_ROWS = ("London", "Paris", "Sydney")
-LEVEL_PRIORITY_ROWS = ("Moscow", "Ontario", "Puerto Rico")
+
+#: raw text -> (rule, winning node_id) for every row a coarse reading decides.
+#: ``level_priority`` is the coarse node committing itself; ``city_state`` is the coarse
+#: node winning the weigh-in and then handing over to a same-name city nested inside it.
+COARSE_RULE_ROWS: dict[str, tuple[str, int]] = {
+    "Florida": ("level_priority", FLORIDA_US_STATE),
+    "Ontario": ("level_priority", ONTARIO_PROVINCE),
+    "Puerto Rico": ("level_priority", PUERTO_RICO_COUNTRY),
+    "Moscow": ("city_state", MOSCOW_CITY_RU),
+    "Madrid": ("city_state", MADRID_CITY),
+    "San Juan": ("city_state", SAN_JUAN_PR_CITY),
+    "Alexandria": ("city_state", ALEXANDRIA_EG_CITY),
+}
+LEVEL_PRIORITY_ROWS = tuple(r for r, (rule, _) in COARSE_RULE_ROWS.items() if rule == "level_priority")
+CITY_STATE_ROWS = tuple(r for r, (rule, _) in COARSE_RULE_ROWS.items() if rule == "city_state")
+COARSE_ROWS = tuple(COARSE_RULE_ROWS)
 
 
 # =========================================================================== #
@@ -320,43 +360,113 @@ def test_a_single_country_homonym_is_not_the_abstention_shape(pipeline: Pipeline
 
 
 # =========================================================================== #
-# 2. Level priority runs BEFORE the homonym rule
+# 2. Coarse readings run BEFORE the homonym rule, and _weight picks between them
 # =========================================================================== #
 
 
-@pytest.mark.parametrize(
-    "raw, winner, city_homonyms",
-    [
-        ("Moscow", MOSCOW_OBLAST, (MOSCOW_CITY_RU, MOSCOW_ID_US)),
-        ("Ontario", ONTARIO_PROVINCE, (ONTARIO_CA_CITY,)),
-        ("Puerto Rico", PUERTO_RICO_COUNTRY, (PUERTO_RICO_CO_CITY, PUERTO_RICO_AR_CITY)),
-    ],
-)
-def test_same_name_coarser_node_wins_and_never_blanks(
-    pipeline: Pipeline, raw: str, winner: int, city_homonyms: tuple[int, ...]
+def test_weight_falls_back_to_the_descendant_cities(pipeline: Pipeline, tax: Taxonomy) -> None:
+    """``_weight`` is the single scale every candidate is ranked on.
+
+    A node with its own population uses it; a node without one — which is *every*
+    ``admin1`` in this data — uses the summed population of its descendant cities.
+    Without that fallback the whole coarse tier weighs the same (nothing), and the
+    comparison silently degrades into "whichever admin1 has the lowest node_id".
+    """
+    # Own population wins outright, and is not the same number as the city sum.
+    country = tax.get(PUERTO_RICO_COUNTRY)
+    assert country.population == 3_195_153
+    assert pipeline._weight(country) == 3_195_153
+    assert sum(c.population or 0 for c in tax.cities_in(PUERTO_RICO_COUNTRY)) == 1_605_968
+
+    for node_id, expected in (
+        (FLORIDA_US_STATE, 13_283_333),
+        (FLORIDA_PR, 0),
+        (FLORIDA_UY, 32_234),
+        (MOSCOW_OBLAST, 18_253_870),
+        (MANCHESTER_JM_PARISH, 47_115),
+    ):
+        node = tax.get(node_id)
+        assert node.level == "admin1", node_id
+        assert node.population is None, "no admin1 in this dataset has a population"
+        assert pipeline._weight(node) == expected, node_id
+        assert pipeline._weight(node) == sum(
+            c.population or 0 for c in tax.cities_in(node_id)
+        )
+
+    # A city is its own weight: leaves have no descendants to sum.
+    city = tax.get(MOSCOW_CITY_RU)
+    assert tax.cities_in(MOSCOW_CITY_RU) == []
+    assert pipeline._weight(city) == city.population == 10_381_222
+
+
+def test_bare_florida_is_the_us_state_and_weight_is_what_decides_it(
+    pipeline: Pipeline, tax: Taxonomy
 ) -> None:
-    """Rule 6: a bare name that is also an admin1/country reads as the coarser node.
+    """Regression for the audited bug, pinned at the mechanism and not just the answer.
+
+    Three admin1s are called Florida and none of them carries a population, so
+    ``taxonomy.rank`` orders them by node_id alone and returns the *Puerto Rican* one —
+    a region containing zero cities — ahead of the US state that holds 13.3M people.
+    ``_weight`` is the only thing that turns that around, so this test asserts both:
+    the winner, and that ``rank`` would still get it wrong. Reverting the choice to
+    ``taxonomy.rank``, or dropping the descendant-sum fallback out of ``_weight``,
+    fails it.
+    """
+    escalated = pipeline._deterministic("Florida")
+    assert escalated.decided is False, "Florida must reach the Pipeline, not stop earlier"
+    nodes = [tax.get(i) for i in escalated.candidates]
+    coarse = [n for n in nodes if n.level in ("admin1", "country", "continent")]
+    assert {n.node_id for n in coarse} == {FLORIDA_PR, FLORIDA_US_STATE, FLORIDA_UY}
+
+    # The buggy ordering, reproduced exactly: population-blind, so lowest id wins.
+    assert all(n.population is None for n in coarse)
+    assert FLORIDA_PR < FLORIDA_US_STATE < FLORIDA_UY
+    assert tax.rank(coarse)[0].node_id == FLORIDA_PR
+    assert tax.cities_in(FLORIDA_PR) == [], "the old winner contains nothing at all"
+
+    # What _weight sees instead: a 13.3M state, a 32k department, and an empty region.
+    assert pipeline._weight(tax.get(FLORIDA_US_STATE)) == 13_283_333
+    assert pipeline._weight(tax.get(FLORIDA_UY)) == 32_234
+    assert pipeline._weight(tax.get(FLORIDA_PR)) == 0
+    # It also has to beat every *city* called Florida, or the row would fall through.
+    assert pipeline._weight(tax.get(FLORIDA_CU_CITY)) == 63_007
+    assert max(nodes, key=pipeline._weight).node_id == FLORIDA_US_STATE
+
+    result = pipeline.resolve("Florida")
+    assert result.node_id == FLORIDA_US_STATE
+    assert result.rule == "level_priority"
+    assert result.reason == "North America, United States, Florida"
+    assert result.candidates == (FLORIDA_US_STATE,)
+    assert pipeline.stats.level_priority == 1
+
+
+@pytest.mark.parametrize("raw", COARSE_ROWS)
+def test_same_name_coarser_node_wins_and_never_blanks(pipeline: Pipeline, raw: str) -> None:
+    """Rule 6: a bare name that is also an admin1/country reads through the coarse node.
 
     Every one of these is *also* a cross-country city homonym. If the homonym rule ran
-    first they would blank, which is the failure this ordering exists to prevent.
+    first they would blank, which is the failure this ordering exists to prevent. The
+    coarse node either commits itself (``level_priority``) or hands over to the same-name
+    city inside it (``city_state``) — never a blank, and never a third country's city.
     """
+    rule, winner = COARSE_RULE_ROWS[raw]
     result = pipeline.resolve(raw)
-    assert result.node_id == winner
-    assert result.rule == "level_priority"
     assert result.node_id is not None, f"{raw} must never blank"
+    assert result.node_id == winner
+    assert result.rule == rule
     assert result.candidates == (winner,)
     assert result.reason == pipeline.taxonomy.get(winner).chain_str
 
 
-@pytest.mark.parametrize("raw", LEVEL_PRIORITY_ROWS)
-def test_level_priority_inputs_would_otherwise_hit_the_homonym_rule(
+@pytest.mark.parametrize("raw", COARSE_ROWS)
+def test_coarse_rule_inputs_would_otherwise_hit_the_homonym_rule(
     tax: Taxonomy, raw: str
 ) -> None:
     """Prove the ordering is load-bearing, not decorative.
 
     Each of these escalates from the deterministic layer with candidates spanning more
     than one country — precisely the ``len(countries) > 1`` test that blanks Liverpool.
-    Level priority is the only thing standing between them and a blank.
+    The coarse-reading rules are the only thing standing between them and a blank.
     """
     pipeline = Pipeline(tax)
     escalated = pipeline._deterministic(raw)
@@ -367,31 +477,96 @@ def test_level_priority_inputs_would_otherwise_hit_the_homonym_rule(
     assert any(n.level in ("admin1", "country", "continent") for n in nodes)
 
 
-def test_level_priority_beats_a_far_more_populous_city(pipeline: Pipeline, tax: Taxonomy) -> None:
-    """Moscow is the sharp case: the coarse node has NO population at all.
+@pytest.mark.parametrize("raw", CITY_STATE_ROWS)
+def test_a_same_name_city_inside_the_winning_region_takes_it(
+    pipeline: Pipeline, tax: Taxonomy, raw: str
+) -> None:
+    """The "X, X" shape: the region wins the weigh-in, then hands over to its own city.
 
-    Moscow city is 10.3M and Moscow Oblast's population cell is empty, so any rule that
-    ranked all the candidates together would pick the city. Level priority ranks only
-    within the coarse tier, so the oblast still wins.
+    ``Moscow``, ``Madrid``, ``San Juan``, ``Alexandria`` — the coarse node is the heavier
+    reading (it contains the city, so it must be), but what the string *names* is the
+    city. The nesting is what distinguishes this from ``Manchester``, where the biggest
+    reading is a city in a different country from the coarse homonym.
     """
-    assert tax.get(MOSCOW_OBLAST).population is None
-    assert tax.get(MOSCOW_CITY_RU).population > 10_000_000
-    assert pipeline.resolve("Moscow").node_id == MOSCOW_OBLAST
+    rule, city_id = COARSE_RULE_ROWS[raw]
+    assert rule == "city_state"
+
+    nodes = [tax.get(i) for i in pipeline._deterministic(raw).candidates]
+    best = max(nodes, key=lambda n: (pipeline._weight(n), -n.node_id))
+    assert best.level in ("admin1", "country", "continent"), "the coarse node must win"
+    assert best.node_id in {a.node_id for a in tax.ancestors(city_id)}, (
+        "the city the row resolves to must sit INSIDE the winning coarse node"
+    )
+    assert tax.get(city_id).level == "city"
+
+    result = pipeline.resolve(raw)
+    assert result.node_id == city_id
+    assert result.rule == "city_state"
+    assert pipeline.stats.city_state == 1
+    assert pipeline.stats.level_priority == 0
 
 
-def test_level_priority_ignores_the_dominance_threshold(tax: Taxonomy) -> None:
+def test_a_bigger_city_is_not_beaten_by_a_same_name_coarse_node(
+    pipeline: Pipeline, tax: Taxonomy
+) -> None:
+    """Manchester is the sharp case: a coarse homonym that is genuinely small.
+
+    The Jamaican parish carries no population and holds a single 47k city; the English
+    Manchester is 569k. A rule that fired on the mere *existence* of a same-name coarse
+    node handed the row to Jamaica. Weighed on one scale the city wins, the coarse
+    reading is discarded entirely, and the row falls through to the homonym policy —
+    where 5.2x blanks it, exactly as Birmingham's 5.9x already did with no coarse
+    homonym involved at all.
+    """
+    parish = tax.get(MANCHESTER_JM_PARISH)
+    city = tax.get(MANCHESTER_UK)
+    assert parish.level == "admin1" and parish.population is None
+    assert pipeline._weight(parish) == 47_115 < pipeline._weight(city) == 568_996
+
+    result = pipeline.resolve("Manchester")
+    assert result.node_id is None
+    assert result.rule == "dominance_blank"
+    assert result.reason == "cross-country homonym, only 5.2x dominance"
+    assert MANCHESTER_JM_PARISH in result.candidates, "the parish was considered, not won"
+    assert MANCHESTER_UK in result.candidates
+
+    twin = pipeline.resolve("Birmingham")
+    assert twin.rule == "dominance_blank"
+    assert twin.reason == "cross-country homonym, only 5.9x dominance"
+    assert pipeline.stats.dominance_blank == 2
+    assert pipeline.stats.level_priority == 0 and pipeline.stats.city_state == 0
+
+    # Causality: with the coarse rule out of the way it is the threshold deciding.
+    lenient = Pipeline(tax, dominance_threshold=5.0).resolve("Manchester")
+    assert lenient.node_id == MANCHESTER_UK
+    assert lenient.rule == "dominance_resolved"
+
+
+def test_the_coarse_rules_ignore_the_dominance_threshold(tax: Taxonomy) -> None:
     """A threshold change must not touch these rows — different rule, earlier gate."""
     for threshold in (0.0, 5.0, DOMINANCE_THRESHOLD, 1e9):
         pipeline = Pipeline(tax, dominance_threshold=threshold)
-        for raw in LEVEL_PRIORITY_ROWS:
+        for raw, (rule, winner) in COARSE_RULE_ROWS.items():
             result = pipeline.resolve(raw)
-            assert result.rule == "level_priority", (raw, threshold)
-            assert result.node_id is not None, (raw, threshold)
+            assert result.rule == rule, (raw, threshold)
+            assert result.node_id == winner, (raw, threshold)
         assert pipeline.stats.dominance_blank == 0
+        assert pipeline.stats.dominance_resolved == 0
+        assert pipeline.stats.level_priority == len(LEVEL_PRIORITY_ROWS)
+        assert pipeline.stats.city_state == len(CITY_STATE_ROWS)
 
 
 def test_country_beats_admin1_of_the_same_name(pipeline: Pipeline, tax: Taxonomy) -> None:
-    """"Georgia" is a country and a US state; both are coarse, so population decides."""
+    """"Georgia" is a country and a US state; both are coarse, so ``_weight`` decides.
+
+    The narrowest margin in the corpus: the country's own 3,704,500 against the state's
+    3,456,593 summed cities. It only works because the two are measured the same way.
+    """
+    assert tax.get(GEORGIA_COUNTRY).population == 3_704_500
+    assert tax.get(GEORGIA_US_STATE).population is None
+    assert pipeline._weight(tax.get(GEORGIA_US_STATE)) == 3_456_593
+    assert pipeline._weight(tax.get(GEORGIA_COUNTRY)) > pipeline._weight(tax.get(GEORGIA_US_STATE))
+
     result = pipeline.resolve("Georgia")
     assert result.rule == "level_priority"
     assert result.node_id == GEORGIA_COUNTRY
@@ -403,24 +578,29 @@ def test_country_beats_admin1_of_the_same_name(pipeline: Pipeline, tax: Taxonomy
 # =========================================================================== #
 
 
-@pytest.mark.parametrize("raw", BLANKING_ROWS + DOMINANT_ROWS + LEVEL_PRIORITY_ROWS)
+@pytest.mark.parametrize("raw", BLANKING_ROWS + DOMINANT_ROWS + COARSE_ROWS)
 def test_rule_decided_rows_never_reach_the_adjudicator(tax: Taxonomy, raw: str) -> None:
-    """Abstention and level priority both ``return`` before the LLM block.
+    """Abstention and the coarse-reading rules all ``return`` before the LLM block.
 
     ``ForbiddenAdjudicator.choose`` records the call and raises ``Tripwire``, so any
     consultation fails this test rather than quietly costing an API call — and, worse,
     letting the model's own (measured to be near-inverted) sense of ambiguity leak into
     the abstention decision.
     """
+    expected = {
+        **{r: "dominance_blank" for r in BLANKING_ROWS},
+        **{r: "dominance_resolved" for r in DOMINANT_ROWS},
+        **{r: rule for r, (rule, _) in COARSE_RULE_ROWS.items()},
+    }
     adjudicator = ForbiddenAdjudicator()
     pipeline = Pipeline(tax, retriever=FakeRetriever([PARIS_FR]), adjudicator=adjudicator)
     result = pipeline.resolve(raw)
     assert adjudicator.calls == [], "decided rows must not reach the LLM"
     assert result.decided is True
-    assert result.rule in ("dominance_blank", "dominance_resolved", "level_priority")
+    assert result.rule == expected[raw]
 
 
-@pytest.mark.parametrize("raw", BLANKING_ROWS + LEVEL_PRIORITY_ROWS)
+@pytest.mark.parametrize("raw", BLANKING_ROWS + COARSE_ROWS)
 def test_rule_decided_rows_never_reach_the_retriever(tax: Taxonomy, raw: str) -> None:
     """Retrieval is downstream of both rules, so it is not even queried."""
     retriever = FakeRetriever([PARIS_FR])
@@ -524,11 +704,11 @@ def test_candidate_list_is_capped_at_k(tax: Taxonomy) -> None:
 
 
 def test_no_candidates_means_no_call_and_a_blank(tax: Taxonomy) -> None:
-    """An empty list is not a question worth asking; a real test.csv row does this."""
+    """An empty candidate list is not a question worth asking."""
     adjudicator = ForbiddenAdjudicator()
     pipeline = Pipeline(tax, retriever=None, adjudicator=adjudicator)
 
-    result = pipeline.resolve("Centroamérica y Caribe, Regional")
+    result = pipeline.resolve(NO_LEXICAL_MATCH)
 
     assert adjudicator.calls == []
     assert result.node_id is None
@@ -673,7 +853,9 @@ def test_bare_pipeline_still_resolves_and_still_blanks(pipeline: Pipeline) -> No
         assert pipeline.resolve(raw).node_id is None, raw
     assert pipeline.resolve("London").node_id == LONDON_UK
     assert pipeline.resolve("Paris").node_id == PARIS_FR
-    assert pipeline.resolve("Moscow").node_id == MOSCOW_OBLAST
+    assert pipeline.resolve("Florida").node_id == FLORIDA_US_STATE
+    assert pipeline.resolve("Moscow").node_id == MOSCOW_CITY_RU
+    assert pipeline.resolve("Manchester").node_id is None
     assert pipeline.resolve("Paris, France").node_id == PARIS_FR
 
 
@@ -818,10 +1000,13 @@ def test_exploding_adjudicator_cannot_touch_the_rule_decided_rows(tax: Taxonomy)
 
     assert pipeline.resolve("Liverpool").node_id is None
     assert pipeline.resolve("Hyderabad").node_id is None
-    assert pipeline.resolve("Moscow").node_id == MOSCOW_OBLAST
+    assert pipeline.resolve("Manchester").node_id is None
+    assert pipeline.resolve("Florida").node_id == FLORIDA_US_STATE
+    assert pipeline.resolve("Moscow").node_id == MOSCOW_CITY_RU
     assert pipeline.resolve("London").node_id == LONDON_UK
     assert pipeline.resolve("Paris, France").node_id == PARIS_FR
     assert pipeline.stats.llm_resolved == 0
+    assert pipeline.stats.level_priority == 1 and pipeline.stats.city_state == 1
 
 
 # =========================================================================== #
@@ -879,12 +1064,14 @@ def test_stats_attribute_each_row_to_the_layer_that_decided_it(
 ) -> None:
     """The counter names and the ``rule`` strings must not drift apart.
 
-    Note the deterministic layer emits a ``level_priority`` rule of its own (bare
-    "Wyoming", "Taiwan", "Asia"), so attribution is by *layer* — whether the
-    deterministic resolver already decided the row — and not by rule string alone.
+    Note the deterministic layer emits ``level_priority`` and ``city_state`` rules of its
+    own (bare "Wyoming", "Taiwan", "Asia", "Hong Kong", "Utrecht"), so attribution is by
+    *layer* — whether the deterministic resolver already decided the row — and not by
+    rule string alone.
     """
     counter_for_rule = {
         "level_priority": "level_priority",
+        "city_state": "city_state",
         "dominance_resolved": "dominance_resolved",
         "dominance_blank": "dominance_blank",
         "llm_choice": "llm_resolved",
@@ -902,9 +1089,20 @@ def test_stats_attribute_each_row_to_the_layer_that_decided_it(
             assert rule in counter_for_rule, f"{raw!r} produced unmapped rule {rule!r}"
             expected[counter_for_rule[rule]] += 1
 
+    # The measured shape of the whole corpus, pinned so a rule change has to declare
+    # itself. Manchester moved out of level_priority and into the blanking bucket when
+    # the coarse tier started being weighed rather than merely counted.
     assert vars(pipeline.stats) == expected
-    assert expected["dominance_blank"] == 23
-    assert expected["dominance_resolved"] == 7
+    assert expected == {
+        "deterministic": 228,
+        "level_priority": 3,
+        "city_state": 7,
+        "dominance_resolved": 7,
+        "dominance_blank": 24,
+        "llm_resolved": 0,
+        "llm_blank": 1,
+        "no_candidates_blank": 0,
+    }
 
 
 def test_stats_render_lists_only_non_zero_counters(pipeline: Pipeline) -> None:

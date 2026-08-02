@@ -555,19 +555,18 @@ def test_parse_is_deterministic(tax: Taxonomy) -> None:
     assert [parse(raw, tax) for raw in rows] == [parse(raw, tax) for raw in rows]
 
 
-def test_nine_of_the_ten_dead_rows_now_yield_something(tax: Taxonomy) -> None:
-    """The tenth, 'Centroamérica y Caribe, Regional', is world knowledge: it names no
-    node at any tier and belongs to the LLM layer, not to the parser."""
+def test_every_one_of_the_ten_dead_rows_now_yields_something(tax: Taxonomy) -> None:
+    """All ten rows that once produced no usable segment now produce one."""
     revived = []
     for raw in DEAD_ROWS:
         parsed = parse(raw, tax)
         usable = any(s.kind in TAGGED_KINDS and s.node_ids for s in parsed.segments)
         if usable or parsed.fr_department is not None:
             revived.append(raw)
-    assert set(DEAD_ROWS) - set(revived) == {"Centroamérica y Caribe, Regional"}
+    assert set(DEAD_ROWS) - set(revived) == set()
 
 
-def test_the_only_test_row_with_nothing_usable_is_the_regional_one(tax: Taxonomy) -> None:
+def test_no_test_row_is_left_without_a_usable_segment(tax: Taxonomy) -> None:
     stranded = [
         raw
         for raw in corpus("test.csv")
@@ -576,4 +575,4 @@ def test_the_only_test_row_with_nothing_usable_is_the_regional_one(tax: Taxonomy
         )
         and parse(raw, tax).fr_department is None
     ]
-    assert stranded == ["Centroamérica y Caribe, Regional"]
+    assert stranded == []

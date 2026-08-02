@@ -429,7 +429,9 @@ def test_qualified_alias_bases_are_derived_from_the_tables():
 
 
 def test_a_string_with_nothing_resolvable_escalates_empty_handed(resolve):
-    result = resolve("Centroamérica y Caribe, Regional")
+    # Every row of the shipped test.csv now names something, so this uses a synthetic
+    # string; the escalate-empty-handed path still has to work for unseen input.
+    result = resolve("Zzyzx Quadrant Nine")
     assert not result.decided
     assert result.rule == "escalate_unmatched"
     assert result.candidates == ()

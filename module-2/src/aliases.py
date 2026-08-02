@@ -308,6 +308,8 @@ REGION_TERMS: dict[str, tuple[str, str]] = {
         "Europa": ("continent", "Europe"),
         "APAC": ("continent", "Asia"),
         "LATAM": ("continent", "South America"),
+        "Centroamérica y Caribe": ("continent", "North America"),
+        "Central America": ("continent", "North America"),
     }.items()
 }
 

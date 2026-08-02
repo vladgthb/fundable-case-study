@@ -1,11 +1,11 @@
 raw_text,node_id,chain_str
 Cuenca,,
-Córdoba,394,"South America, Argentina, Cordoba"
+Córdoba,4648,"South America, Argentina, Cordoba, Córdoba"
 Columbus,34265,"North America, United States, Ohio, Columbus"
 Manhattan,35578,"North America, United States, New York, New York City"
 Kansas City,34117,"North America, United States, Missouri, Kansas City"
 Hollywood,36105,"North America, United States, California, Hollywood"
-San Juan,386,"South America, Argentina, San Juan"
+San Juan,29278,"North America, Puerto Rico, San Juan, San Juan"
 Laval,,
 Halifax,,
 Guildford,,
@@ -15,14 +15,14 @@ Birmingham,,
 Cáceres,,
 Salamanca,,
 Cadiz,,
-Moscow,3055,"Europe, Russia, Moscow"
+Moscow,30165,"Europe, Russia, Moscow, Moscow"
 Waterford,,
 Athens,,
 Orléans,,
 "Bay Area, California",3910,"North America, United States, California"
 Changsha,10617,"Asia, China, Hunan, Changsha"
 Fuzhou,10490,"Asia, China, Fujian, Fuzhou"
-Alexandria,1190,"Africa, Egypt, Alexandria"
+Alexandria,13962,"Africa, Egypt, Alexandria, Alexandria"
 "Caracas, Chacao",37208,"South America, Venezuela, Distrito Federal, Caracas"
 Bogotá D.C,11778,"South America, Colombia, Bogota D.C., Bogotá"
 Santiago,9196,"South America, Chile, Santiago Metropolitan, Santiago"
@@ -130,7 +130,7 @@ Indiana,3898,"North America, United States, Indiana"
 Jacksonville,33648,"North America, United States, Florida, Jacksonville"
 "Coral Springs, Florida, United States, North America",33597,"North America, United States, Florida, Coral Springs"
 "Altamonte Springs, Florida, United States, North America",33564,"North America, United States, Florida, Altamonte Springs"
-Florida,2870,"North America, Puerto Rico, Florida"
+Florida,3881,"North America, United States, Florida"
 Washington DC,33557,"North America, United States, District of Columbia, Washington"
 "Delaware City, DE - Other, USA",3880,"North America, United States, Delaware"
 "Erie, Colorado, United States, North America",36481,"North America, United States, Colorado, Erie"
@@ -169,14 +169,14 @@ Ontario,734,"North America, Canada, Ontario"
 "Fredericton, Ontario, Canada, North America",8319,"North America, Canada, New Brunswick, Fredericton"
 Vancouver,,
 Edmonton,,
-"Centroamérica y Caribe, Regional",,
+"Centroamérica y Caribe, Regional",4,North America
 Dundee,,
 "Clydebank, West Dunbartonshire, United Kingdom, Europe",16417,"Europe, United Kingdom, Scotland, Clydebank"
 Runcorn,16007,"Europe, United Kingdom, England, Runcorn"
 "Royston, Hertford, United Kingdom, Europe",16012,"Europe, United Kingdom, England, Royston"
 Plymouth,,
 "Nottingham, Nottinghamshire",16087,"Europe, United Kingdom, England, Nottingham"
-Manchester,1740,"North America, Jamaica, Manchester"
+Manchester,,
 "London, GBR",16165,"Europe, United Kingdom, England, London"
 "London, England",16165,"Europe, United Kingdom, England, London"
 London,16165,"Europe, United Kingdom, England, London"
@@ -201,14 +201,14 @@ Gothenburg,31179,"Europe, Sweden, Västra Götaland, Gothenburg"
 "Stockholm, SWE",31118,"Europe, Sweden, Stockholm, Stockholm"
 Stockholm,31118,"Europe, Sweden, Stockholm, Stockholm"
 "Malmö, Skane Lan, Sweden, Europe",31144,"Europe, Sweden, Skåne, Malmö"
-Madrid,1213,"Europe, Spain, Madrid"
+Madrid,14470,"Europe, Spain, Madrid, Madrid"
 Zaragoza,,
 Samara,29995,"Europe, Russia, Samara Oblast, Samara"
 Moskva,30165,"Europe, Russia, Moscow, Moscow"
 "Moscow, RUS",30165,"Europe, Russia, Moscow, Moscow"
 "Moscow, Moscow City, Russian Federation, Europe",30165,"Europe, Russia, Moscow, Moscow"
 "Timisoara, ROM",29593,"Europe, Romania, Timiș County, Timişoara"
-Viseu,2933,"Europe, Portugal, Viseu"
+Viseu,29424,"Europe, Portugal, Viseu, Viseu"
 "Flekkefjord, Vest-Agder, Norway, Europe",2682,"Europe, Norway, Agder"
 NOR,175,"Europe, Norway"
 Dublin,,
@@ -267,5 +267,5 @@ Haikou,10438,"Asia, China, Hainan, Haikou"
 CHN,55,"Asia, China"
 Asia,2,Asia
 "Gauteng, NA - South Africa, South Africa, Africa",4099,"Africa, South Africa, Gauteng"
-Tripoli,2118,"Africa, Libya, Tripoli"
+Tripoli,25211,"Africa, Libya, Tripoli, Tripoli"
 "Addis Ababa, Addis Ababa",14968,"Africa, Ethiopia, Addis Ababa, Addis Ababa"
