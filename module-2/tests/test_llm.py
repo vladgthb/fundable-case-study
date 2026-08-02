@@ -892,9 +892,8 @@ def test_empty_providers_list_falls_back_to_defaults(tmp_path):
     )
     expected = [p for p in default_providers() if p.usable]
     assert adj.providers == expected
-    assert adj.available is (bool(expected) is True)
-    if expected:
-        assert adj.available is True
+    assert adj.available == bool(expected)
+    assert adj.providers != [] or adj.available is False
 
 
 def test_stats_render_is_readable(tmp_path):
