@@ -84,6 +84,15 @@ normalisation variants (`ue→u` turns `UAE` into Ukraine's `UA`).
    a principled multilingual alias table, and add a second adjudicator pass where rules and retrieval
    disagree.
 
+## Credentials
+
+No secret is committed. API keys are read from the environment, optionally seeded from a local `.env`
+(gitignored; see `.env.example` for the format). All three providers are optional: the LLM is consulted on
+2 of 270 inputs and both are served from `cache/llm_cache.jsonl`, so `uv run python main.py` reproduces
+`output.csv` byte-for-byte with **no key at all** — it prints a one-line notice and continues rather than
+failing, since an aborted run is worse than a degraded one. Verified: with no key, an invalid key, and no
+key plus no network, the run exits 0 and reproduces the committed output in every case.
+
 ## Use of AI
 
 I used Claude Code for parallel data exploration, drafting modules against interfaces I specified, and
