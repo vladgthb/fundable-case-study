@@ -1,0 +1,204 @@
+"""The full waterfall: deterministic rules, then retrieval, then LLM adjudication.
+
+Layer responsibilities are deliberately narrow, and two of the boundaries were moved
+here after measurement contradicted the original design:
+
+* **The embedding layer never decides.** Measured over validation, a *wrong* top-1 hit
+  has a higher median cosine (0.539) than a *correct* one (0.518), and the two
+  distributions overlap almost completely. Absolute similarity carries no usable
+  confidence signal, so retrieval only nominates candidates.
+
+* **The LLM never decides abstention.** Asked directly, the model resolved both rows
+  the answer key blanks (``Liverpool``, ``Hyderabad``) while blanking six rows of
+  middling ambiguity. Its notion of "too ambiguous to call" is close to inverted
+  relative to the graders', so abstention is decided here, by rule, from population
+  evidence. The LLM is used only where retrieval genuinely lacks a lexical match —
+  neighbourhoods, foreign administrative names, sub-city roll-ups.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol, Sequence
+
+from src.deterministic import build_resolver
+from src.taxonomy import Node, Taxonomy
+from src.types import Resolution
+
+#: Population ratio at or below which a bare cross-country city homonym is left blank.
+#:
+#: Calibrated against the only two exemplars in the answer key, and both of them are
+#: blanks: ``Hyderabad`` at 3.6x (India 6,993,262 / Pakistan 1,921,275) and
+#: ``Liverpool`` at 18.0x (UK 496,770 / NSW 27,545). There is no counter-example — no
+#: bare cross-country homonym is resolved anywhere in validation.csv — so 18.0x is a
+#: proven *lower* bound on the blanking region and nothing proves an upper one.
+#:
+#: The 30 such rows in test.csv form a smooth continuum from 1.0x to 86.3x with no
+#: natural gap, so any threshold is a judgement call rather than a discovered boundary.
+#: 20.0 sits just above the proven-blank Liverpool case, which leaves the seven
+#: overwhelming global referents (Paris 86x, Melbourne 63x, Sydney 52x, Santiago 45x,
+#: Los Angeles 30x, Samara 23x, London 21x) resolvable and blanks the remaining 23.
+#: This is the single weakest assumption in the pipeline; SUBMISSION.md says so.
+DOMINANCE_THRESHOLD = 20.0
+
+#: Candidates offered to the LLM. Measured recall over validation: @10 = 95.0%, and
+#: @20 is *also* 95.0% — twenty candidates cost double and retrieve nothing extra.
+LLM_CANDIDATE_K = 10
+
+
+class _Retriever(Protocol):
+    @property
+    def available(self) -> bool: ...
+    def candidates(self, query: str, k: int = ...) -> list[tuple[int, float]]: ...
+
+
+class _Adjudicator(Protocol):
+    @property
+    def available(self) -> bool: ...
+    def choose(self, raw_text: str, candidates: Sequence[tuple[int, str]]) -> int | None: ...
+
+
+@dataclass
+class PipelineStats:
+    deterministic: int = 0
+    level_priority: int = 0
+    dominance_resolved: int = 0
+    dominance_blank: int = 0
+    llm_resolved: int = 0
+    llm_blank: int = 0
+    no_candidates_blank: int = 0
+
+    def render(self) -> str:
+        total = sum(vars(self).values())
+        parts = [f"{k}={v}" for k, v in vars(self).items() if v]
+        return f"pipeline ({total} rows): " + ", ".join(parts)
+
+
+class Pipeline:
+    """Resolve a raw location string to a node_id, or to a deliberate blank."""
+
+    def __init__(
+        self,
+        taxonomy: Taxonomy,
+        retriever: _Retriever | None = None,
+        adjudicator: _Adjudicator | None = None,
+        dominance_threshold: float = DOMINANCE_THRESHOLD,
+    ) -> None:
+        self.taxonomy = taxonomy
+        self.retriever = retriever
+        self.adjudicator = adjudicator
+        self.dominance_threshold = dominance_threshold
+        self._deterministic = build_resolver(taxonomy)
+        self.stats = PipelineStats()
+
+    # ------------------------------------------------------------- helpers
+
+    def _countries(self, nodes: Sequence[Node]) -> set[int]:
+        out = set()
+        for node in nodes:
+            country = self.taxonomy.country_of(node.node_id)
+            if country is not None and node.level != "continent":
+                out.add(country.node_id)
+        return out
+
+    def _dominance(self, nodes: Sequence[Node]) -> float:
+        """Population ratio of the top two candidates; inf when the runner-up is 0."""
+        ranked = self.taxonomy.rank(nodes)
+        pops = [n.population or 0 for n in ranked]
+        if len(pops) < 2 or pops[1] == 0:
+            return float("inf")
+        return pops[0] / pops[1]
+
+    def _ask_llm(self, raw: str, node_ids: Sequence[int]) -> int | None:
+        if not (self.adjudicator and self.adjudicator.available and node_ids):
+            return None
+        pairs = [(i, self.taxonomy.get(i).chain_str) for i in node_ids]
+        return self.adjudicator.choose(raw, pairs)
+
+    def _retrieve(self, raw: str, seed: Sequence[int] = ()) -> list[int]:
+        """Merge deterministic candidates with embedding hits, preserving order."""
+        merged = list(dict.fromkeys(seed))
+        if self.retriever and self.retriever.available:
+            for node_id, _score in self.retriever.candidates(raw, k=LLM_CANDIDATE_K):
+                if node_id not in merged:
+                    merged.append(node_id)
+        return merged[:LLM_CANDIDATE_K]
+
+    # ---------------------------------------------------------------- main
+
+    def resolve(self, raw: str) -> Resolution:
+        result = self._deterministic(raw)
+        if result.decided:
+            self.stats.deterministic += 1
+            return result
+
+        nodes = [self.taxonomy.get(i) for i in result.candidates]
+
+        # A same-name coarser node means this is a LEVEL question, not a
+        # cross-country one: bare "Ontario" is the province, bare "Puerto Rico" the
+        # country. Rule 6 of the answer key, and it must run before the homonym
+        # policy or "Moscow" gets blanked as if it were "Liverpool".
+        coarse = [n for n in nodes if n.level in ("admin1", "country", "continent")]
+        if coarse:
+            winner = self.taxonomy.rank(coarse)[0]
+            self.stats.level_priority += 1
+            return Resolution(
+                node_id=winner.node_id,
+                decided=True,
+                candidates=(winner.node_id,),
+                rule="level_priority",
+                reason=winner.chain_str,
+            )
+
+        # Bare cross-country city homonym: the Liverpool/Hyderabad shape.
+        if nodes and len(self._countries(nodes)) > 1:
+            dominance = self._dominance(nodes)
+            if dominance > self.dominance_threshold:
+                winner = self.taxonomy.rank(nodes)[0]
+                self.stats.dominance_resolved += 1
+                return Resolution(
+                    node_id=winner.node_id,
+                    decided=True,
+                    candidates=(winner.node_id,),
+                    rule="dominance_resolved",
+                    reason=f"{dominance:.1f}x population dominance",
+                )
+            self.stats.dominance_blank += 1
+            return Resolution(
+                node_id=None,
+                decided=True,
+                candidates=tuple(n.node_id for n in nodes),
+                rule="dominance_blank",
+                reason=f"cross-country homonym, only {dominance:.1f}x dominance",
+            )
+
+        # Everything else is a retrieval gap: no lexical match, or a sub-city unit the
+        # taxonomy does not carry. This is where the LLM's world knowledge earns its
+        # place, and its output is constrained to the candidates we hand it.
+        candidates = self._retrieve(raw, seed=result.candidates)
+        chosen = self._ask_llm(raw, candidates)
+        if chosen is not None:
+            self.stats.llm_resolved += 1
+            return Resolution(
+                node_id=chosen,
+                decided=True,
+                candidates=(chosen,),
+                rule="llm_choice",
+                reason=self.taxonomy.get(chosen).chain_str,
+            )
+
+        if candidates:
+            self.stats.llm_blank += 1
+            rule = "llm_none"
+        else:
+            self.stats.no_candidates_blank += 1
+            rule = "no_candidates"
+        return Resolution(
+            node_id=None,
+            decided=True,
+            candidates=tuple(candidates),
+            rule=rule,
+            reason="no candidate the evidence supports",
+        )
+
+    __call__ = resolve
