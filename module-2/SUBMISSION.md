@@ -35,9 +35,9 @@ entirely — so I removed the idea, not the number. Recall@10 = recall@20 = 95.0
 
 Validation contains exactly two bare cross-country city homonyms and **both are blank**: `Hyderabad` at
 3.6× population dominance, `Liverpool` at 18.0×. None is ever resolved, so 18.0× is a lower bound with no
-upper bound known. The 30 such rows in `test.csv` form a **smooth continuum from 1.0× to 86.3× with no
+upper bound known. The 31 such rows in `test.csv` form a **smooth continuum from 1.0× to 86.3× with no
 natural gap**, so any threshold is a judgement call. I set **20.0×**, just above proven-blank Liverpool:
-seven overwhelming referents resolve (Paris 86×, London 21×, Sydney 52× …) and 23 blank. All 24 blanks are
+seven overwhelming referents resolve (Paris 86×, London 21×, Sydney 52× …) and 24 blank. All 24 blanks are
 this shape.
 
 A coarse reading is checked first, but only wins if it is genuinely the bigger place — measured by
@@ -60,7 +60,7 @@ descendants), `Moscow` and `San Juan` are the cities nested inside their same-na
   `Delaware City, DE - Other, USA` → Delaware.
 
 Assumptions: below-cutoff and sub-city inputs **roll up rather than blank**; a wrong region is tolerated
-when the city is unique in-country (validated by `Fredericton, Ontario` → New Brunswick); `NA` is Workday
+when the city is unique in-country (validated by `Zonhoven, Limburg` → Flanders); `NA` is Workday
 filler, not Namibia; codes match the raw upper-cased token only, never normalisation variants (`ue→u` turns
 `UAE` into Ukraine's `UA`).
 

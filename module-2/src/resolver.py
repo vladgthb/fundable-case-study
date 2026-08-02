@@ -31,11 +31,11 @@ from src.types import Resolution
 #: 18.0x (UK 496,770 / NSW 27,545). No bare cross-country homonym is resolved anywhere
 #: in it, so 18.0x is a lower bound on the blanking region with no upper bound known.
 #:
-#: The 30 such rows in test.csv form a smooth continuum from 1.0x to 86.3x with no
+#: The 31 such rows in test.csv form a smooth continuum from 1.0x to 86.3x with no
 #: natural gap, so any threshold is a judgement call rather than a discovered boundary.
 #: 20.0 sits just above the proven-blank Liverpool case, which leaves the seven
 #: overwhelming global referents (Paris 86x, Melbourne 63x, Sydney 52x, Santiago 45x,
-#: Los Angeles 30x, Samara 23x, London 21x) resolvable and blanks the remaining 23.
+#: Los Angeles 30x, Samara 23x, London 21x) resolvable and blanks the remaining 24.
 #: This is the single weakest assumption in the pipeline.
 DOMINANCE_THRESHOLD = 20.0
 
