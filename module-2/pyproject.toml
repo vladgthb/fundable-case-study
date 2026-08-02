@@ -1,0 +1,14 @@
+[project]
+name = "locations-case-study"
+version = "0.1.0"
+description = "Case study: map free-text location strings onto a places taxonomy"
+requires-python = "==3.12.*"
+dependencies = [
+    "sentence-transformers>=5.6.1",
+    "numpy>=2.5.1",
+    "pandas>=3.0.5",
+]
+
+[tool.uv]
+# Keep the resolution reproducible across candidate machines.
+package = false
