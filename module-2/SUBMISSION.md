@@ -60,7 +60,8 @@ descendants), `Moscow` and `San Juan` are the cities nested inside their same-na
   `Delaware City, DE - Other, USA` → Delaware.
 
 Assumptions: below-cutoff and sub-city inputs **roll up rather than blank**; a wrong region is tolerated
-when the city is unique in-country (validated by `Zonhoven, Limburg` → Flanders); `NA` is Workday
+when the city is unique in-country (validated by `Zonhoven, Limburg` → the city Zonhoven, which sits
+under Flanders, not the stated Limburg); `NA` is Workday
 filler, not Namibia; codes match the raw upper-cased token only, never normalisation variants (`ue→u` turns
 `UAE` into Ukraine's `UA`).
 
