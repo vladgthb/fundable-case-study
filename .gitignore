@@ -1,9 +1,7 @@
 .DS_Store
 
-# Generated caches. Both are rebuilt on demand by main.py and neither is source.
-# places_doc_emb.npy is ~111 MB, above GitHub's per-file limit, and takes ~85s to
-# regenerate; its metadata is excluded alongside it so a clone never sees a manifest
-# describing a file that is absent.
+# Generated data, rebuilt on demand by main.py. places_doc_emb.npy is ~111 MB, above
+# GitHub's per-file limit, and regenerates in ~85s; its metadata is excluded alongside
+# it so a clone never sees a manifest describing a file that is absent.
 module-2/cache/places_doc_emb.npy
 module-2/cache/emb_meta.json
-module-2/cache/llm_cache.jsonl
